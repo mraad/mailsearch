@@ -696,3 +696,7 @@ Rules for changes:
 - A change to the FTS schema or tokenizer needs `mailsearch index --rebuild`.
 
 The figures use a fictional demo Mail store. The TUI figures are real screens of `mailsearch tui`, rendered to SVG.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
