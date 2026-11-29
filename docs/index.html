@@ -267,13 +267,17 @@ query: from:acme invoice · since 2026-06-02
   <tr><td><code>last 10 days</code>, <code>past week</code>, <code>last month</code></td><td>From that date until now. A month is 30 days.</td></tr>
   <tr><td><code>this week</code>, <code>this month</code></td><td>From Monday, or from the first day of the month</td></tr>
   <tr><td><code>since</code>, <code>after</code>, <code>before</code>, <code>on</code> + <code>YYYY-MM-DD</code></td><td>Date limits</td></tr>
+  <tr><td><code>in March</code>, <code>during March</code>, <code>March 2025</code>, <code>last March</code></td><td>That month. <code>last March</code> skips the current month.</td></tr>
+  <tr><td><code>March 3</code>, <code>3rd March 2025</code>, <code>on Dec 25</code></td><td>That day</td></tr>
+  <tr><td><code>since March</code>, <code>after March 2026</code>, <code>before Feb 2026</code></td><td>From the first day of the month, from the day after it ends, or until it starts</td></tr>
+  <tr><td><code>in 2025</code>, <code>since 2024</code></td><td>That year, or from it</td></tr>
   <tr><td><code>Monday</code>, <code>every Monday</code>, <code>on Mondays</code></td><td>That weekday, every week</td></tr>
   <tr><td><code>at 10 pm</code>, <code>10pm</code>, <code>at 22:00</code>, <code>at noon</code></td><td>The whole hour (22:00 to 22:59), every day. A plain number after <code>at</code> is a 24-hour time.</td></tr>
   <tr><td><code>between 9 and 11 pm</code>, <code>between 9 am and 5 pm</code></td><td>That span of hours</td></tr>
   <tr><td><code>mornings</code>, <code>afternoons</code>, <code>evenings</code>, <code>this morning</code></td><td>05:00 to 11:59, 12:00 to 16:59, 17:00 to 21:59</td></tr>
   <tr><td>Filler words (<code>the</code>, <code>email</code>, <code>about</code>, <code>find</code>, <code>anything</code>)</td><td>Ignored</td></tr>
 </table>
-<p>All other words are keywords. Month names are not understood. Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match <code>at 10 pm</code>. Example: <code>ms ask "every Monday at 10 pm"</code> shows <code>query: Mondays 22:00–22:59</code>. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
+<p>All other words are keywords. A month name is a date only after <code>in</code>, <code>on</code>, <code>during</code>, <code>since</code>, <code>after</code>, <code>before</code>, or <code>last</code>, or next to a day or year number. A bare month name, for example <code>invoice march</code>, stays a keyword. A month or day without a year is the most recent one that has started. Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match <code>at 10 pm</code>. Example: <code>ms ask "every Monday at 10 pm"</code> shows <code>query: Mondays 22:00–22:59</code>. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
 
 <h3 id="usage-show">Show and open a message</h3>
 <p>Each search saves its result ids to <code>~/Library/Caches/mailsearch/last.json</code>. A number argument refers to that list.</p>
@@ -473,7 +477,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 48 unit tests
+<pre><code>cargo test                    # 49 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 

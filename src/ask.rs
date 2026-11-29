@@ -3,7 +3,9 @@
 //!   -> fts `from:"Alice Smith" invoice`, date in [3 days ago 00:00, 2 days ago 00:00).
 //! Recurring filters: weekdays ("every Monday") and hours of the day ("at 10 pm" = 22:00-22:59),
 //! in this Mac's local time zone.
-//! shortcut: dates are YYYY-MM-DD or relative phrases only (no month names); add when asked.
+//! Dates: YYYY-MM-DD, relative phrases, and month names ("in March", "March 3", "3 March 2025").
+//! A month name is a date only after a date word (in, on, during, since, after, before, last) or
+//! next to a day or year number; a bare "march" or "may" stays a keyword.
 
 use crate::db::Query;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
@@ -54,7 +56,7 @@ fn clock(low: &[String], i: usize, bare: bool) -> Option<(u8, bool, usize)> {
 
 /// Filler words with no search meaning. Words in NAME_END are dropped too (see `parse`).
 const STOP: &[&str] = &[
-    "a", "all", "an", "any", "anything", "are", "did", "email", "emails", "everything", "find", "for", "get", "i",
+    "a", "all", "an", "any", "anything", "are", "did", "during", "email", "emails", "everything", "find", "for", "get", "i",
     "is", "look", "looking", "mail", "mails", "me", "mention", "mentions", "message", "messages", "my", "o'clock",
     "of", "please", "said", "show", "some", "something", "stuff", "the", "there", "was", "were", "what", "where",
     "who", "wrote",
@@ -69,6 +71,78 @@ const NAME_END: &[&str] = &[
 fn number(s: &str) -> Option<i64> {
     const WORDS: [&str; 12] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
     s.parse().ok().or_else(|| WORDS.iter().position(|w| *w == s).map(|i| i as i64 + 1))
+}
+
+const MONTHS: [&str; 12] =
+    ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/// "march", "mar", "mar.", "sept" -> 3 / 9. Only full names or 3-letter forms (plus "sept").
+fn month(s: &str) -> Option<u32> {
+    let s = s.trim_end_matches('.');
+    let ok = |m: &str| m == s || ((s.len() == 3 || s == "sept") && m.starts_with(s));
+    MONTHS.iter().position(|m| ok(m)).map(|i| i as u32 + 1)
+}
+
+/// "3", "03", "3rd", "21st" -> day of month.
+fn day_num(s: &str) -> Option<u32> {
+    let s = ["st", "nd", "rd", "th"].iter().find_map(|x| s.strip_suffix(x)).unwrap_or(s);
+    s.parse().ok().filter(|d| (1..=31).contains(d))
+}
+
+fn year_num(s: &str) -> Option<i32> {
+    (s.len() == 4).then(|| s.parse().ok()).flatten().filter(|y| (1970..=2100).contains(y))
+}
+
+/// A month-name date at `low[i]`, with an optional leading date word:
+/// [in|on|during|since|after|before|last] (MONTH [DAY] [YEAR] | DAY MONTH [YEAR] | YEAR).
+/// Returns (date word, first day, day after the span, words used). Without a year, the most
+/// recent span that has started (with "last": that ended before this month or today).
+fn month_phrase(low: &[String], i: usize, today: NaiveDate) -> Option<(Option<&'static str>, NaiveDate, NaiveDate, usize)> {
+    const PREPS: [&str; 7] = ["in", "on", "during", "since", "after", "before", "last"];
+    let prep = PREPS.iter().find(|p| **p == low[i]).copied();
+    let j = i + usize::from(prep.is_some());
+    let at = |k: usize| low.get(k).map(String::as_str);
+    let (m, d, y, end) = if let Some(m) = at(j).and_then(month) {
+        let d = at(j + 1).and_then(day_num);
+        let k = j + 1 + usize::from(d.is_some());
+        let y = at(k).and_then(year_num);
+        (m, d, y, k + usize::from(y.is_some()))
+    } else if let (Some(d), Some(m)) = (at(j).and_then(day_num), at(j + 1).and_then(month)) {
+        let y = at(j + 2).and_then(year_num);
+        (m, Some(d), y, j + 2 + usize::from(y.is_some()))
+    } else if let (Some(p), Some(y)) = (prep.filter(|p| *p != "last"), at(j).and_then(year_num)) {
+        // "in 2025", "since 2024": a whole year, only after a date word.
+        return Some((Some(p), NaiveDate::from_ymd_opt(y, 1, 1)?, NaiveDate::from_ymd_opt(y + 1, 1, 1)?, j + 1 - i));
+    } else {
+        return None;
+    };
+    if prep.is_none() && d.is_none() && y.is_none() {
+        return None; // a bare month name stays a keyword ("invoice march")
+    }
+    let span = |y: i32| -> Option<(NaiveDate, NaiveDate)> {
+        match d {
+            Some(d) => NaiveDate::from_ymd_opt(y, m, d).map(|s| (s, s + Duration::days(1))),
+            None => {
+                let s = NaiveDate::from_ymd_opt(y, m, 1)?;
+                let e = if m == 12 { NaiveDate::from_ymd_opt(y + 1, 1, 1)? } else { NaiveDate::from_ymd_opt(y, m + 1, 1)? };
+                Some((s, e))
+            }
+        }
+    };
+    let (start, end_date) = match y {
+        Some(y) => span(y)?,
+        None => {
+            let this_month = today.with_day(1)?;
+            let too_new = |s: NaiveDate, e: NaiveDate| match prep {
+                Some("last") if d.is_none() => e > this_month, // "last November" in November = a year ago
+                Some("last") => s >= today,
+                _ => s > today,
+            };
+            // Feb 29 and similar: step back until the date exists and is not in the future.
+            (0..8).filter_map(|back| span(today.year() - back)).find(|&(s, e)| !too_new(s, e))?
+        }
+    };
+    Some((prep, start, end_date, end - i))
 }
 
 fn date(s: &str) -> Option<NaiveDate> {
@@ -134,6 +208,17 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         };
         // "an hour ago", "a day ago": the article stands for 1.
         let count = |n: &str| number(n).or(matches!(n, "a" | "an").then_some(1));
+        // Month-name dates: "in March", "March 3", "since Jan 2025", "in 2025".
+        if let Some((prep, s, e, used)) = month_phrase(&low, i, today) {
+            match prep {
+                Some("since") => since = Some(day(s)),
+                Some("after") => since = Some(day(e)),
+                Some("before") => until = Some(day(s)),
+                _ => (since, until) = (Some(day(s)), Some(day(e))),
+            }
+            i += used;
+            continue;
+        }
         // Recurring filters: weekday and hour of day.
         let recurring = if let Some(d) = weekday(w) {
             wday = Some(d); // "Monday", "Mondays", "every Monday", "on Mondays"
@@ -250,7 +335,9 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         if let Some(col) = col {
             // Skip a leading "the"/"my" ("to the team" -> to:team).
             let start = if matches!(next, Some("the" | "my")) { i + 2 } else { i + 1 };
-            let ok = |k: usize| k < toks.len() && !NAME_END.contains(&low[k].as_str()) && number(&low[k]).is_none();
+            let ok = |k: usize| {
+                k < toks.len() && !NAME_END.contains(&low[k].as_str()) && number(&low[k]).is_none() && month(&low[k]).is_none()
+            };
             let mut j = start;
             if ok(j) {
                 j += 1;
@@ -407,6 +494,39 @@ mod tests {
         let a = p("invoices last month on Mondays");
         assert_eq!((a.since, a.weekday), (Some(ts(2026, 10, 30)), Some(1)));
         assert_eq!(explain(&a, "%Y-%m-%d"), "invoices · since 2026-10-30 · Mondays");
+    }
+
+    #[test]
+    fn month_names() {
+        let r = |s: &str| {
+            let a = p(s);
+            (a.since, a.until)
+        };
+        // now() is 2026-11-29.
+        assert_eq!(r("in March"), (Some(ts(2026, 3, 1)), Some(ts(2026, 4, 1))));
+        assert_eq!(r("during November"), (Some(ts(2026, 11, 1)), Some(ts(2026, 12, 1))), "current month has started");
+        assert_eq!(r("in December"), (Some(ts(2025, 12, 1)), Some(ts(2026, 1, 1))), "future month = last year");
+        assert_eq!(r("last November"), (Some(ts(2025, 11, 1)), Some(ts(2025, 12, 1))));
+        assert_eq!(r("last March"), (Some(ts(2026, 3, 1)), Some(ts(2026, 4, 1))));
+        assert_eq!(r("March 2025"), (Some(ts(2025, 3, 1)), Some(ts(2025, 4, 1))));
+        assert_eq!(r("March 3"), (Some(ts(2026, 3, 3)), Some(ts(2026, 3, 4))));
+        assert_eq!(r("3rd March 2025"), (Some(ts(2025, 3, 3)), Some(ts(2025, 3, 4))));
+        assert_eq!(r("on Dec 25"), (Some(ts(2025, 12, 25)), Some(ts(2025, 12, 26))));
+        assert_eq!(r("sept 9"), (Some(ts(2026, 9, 9)), Some(ts(2026, 9, 10))));
+        assert_eq!(r("since March"), (Some(ts(2026, 3, 1)), None));
+        assert_eq!(r("after March 2026"), (Some(ts(2026, 4, 1)), None));
+        assert_eq!(r("before Feb 2026"), (None, Some(ts(2026, 2, 1))));
+        assert_eq!(r("in 2025"), (Some(ts(2025, 1, 1)), Some(ts(2026, 1, 1))));
+        assert_eq!(r("since 2024"), (Some(ts(2024, 1, 1)), None));
+        assert_eq!(r("on Feb 29"), (Some(ts(2024, 2, 29)), Some(ts(2024, 3, 1))), "latest year with Feb 29");
+        // Bare month names and other numbers stay keywords.
+        let a = p("invoice march");
+        assert_eq!((a.fts.as_deref(), a.since), (Some("invoice march"), None));
+        assert_eq!(p("emails that may mention budgets").fts.as_deref(), Some("may budgets"));
+        assert_eq!(p("report 2025").fts.as_deref(), Some("report 2025"));
+        let a = p("from Bob March 3 about rent");
+        assert_eq!((a.fts.as_deref(), a.since), (Some("from:Bob rent"), Some(ts(2026, 3, 3))));
+        assert_eq!(explain(&p("invoices in March"), "%Y-%m-%d"), "invoices · 2026-03-01 – 2026-03-31");
     }
 
     #[test]

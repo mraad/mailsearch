@@ -307,6 +307,10 @@ The first line shows the parsed query. Examine it. If it is not what you want, u
 | `last 10 days`, `past week`, `last month` | From that date until now. A month is 30 days. |
 | `this week`, `this month` | From Monday, or from the first day of the month |
 | `since`, `after`, `before`, `on` + `YYYY-MM-DD` | Date limits |
+| `in March`, `during March`, `March 2025`, `last March` | That month. `last March` skips the current month. |
+| `March 3`, `3rd March 2025`, `on Dec 25`, `Sept 9` | That day |
+| `since March`, `after March 2026`, `before Feb 2026` | From the first day of the month, from the day after it ends, or until it starts |
+| `in 2025`, `since 2024`, `before 2025` | That year, or from or until it |
 | `Monday`, `every Monday`, `on Mondays` | That weekday, every week |
 | `at 10 pm`, `10pm`, `at 22:00`, `at noon`, `midnight` | That full hour (22:00 to 22:59), every day. A plain number after `at` is a 24-hour time: `at 9` is 09:00. |
 | `between 9 and 11 pm`, `between 9 am and 5 pm` | That span of hours |
@@ -317,7 +321,9 @@ All other words are keywords. Filters combine: `invoices last month on Mondays` 
 
 ### 7.2 Limits of `ask`
 
-- Month names are not understood.
+- A month name is a date only after `in`, `on`, `during`, `since`, `after`, `before`, or `last`, or next to a day or year number. A bare month name stays a keyword: `invoice march` searches for both words. This keeps the word `may` searchable.
+- A month or day without a year is the most recent one that has started. On 2026-11-29, `in December` means December 2025, and `in November` means November 2026.
+- Month names are English. Short forms are the first three letters (`Mar`, `Dec`) and `Sept`.
 - Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match `at 10 pm`.
 - A request with only a date or time shows all mail in that range, newest first.
 - If a request has no keyword and no date, `ask` stops with exit code 2. The error is `no search words or dates found in the request`.
@@ -502,7 +508,7 @@ Recall check (2026-11-29): two test words were searched. mailsearch found the sa
 - Snippets and highlights do not remove accents. `cafe` finds `café`, but does not highlight it.
 - Each `watch` sync walks the full Mail store (about 1 second). This is an accepted shortcut.
 - Account names are not shown. A mailbox name does not include its account.
-- `ask` does not understand month names. Times use the time zone of this Mac.
+- `ask` understands English month names only. Times use the time zone of this Mac.
 - `watch` under launchd is not yet tested for a full day with live mail.
 
 ### 13.2 Roadmap
@@ -598,7 +604,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 ## 15. Development
 
 ```sh
-cargo test                    # 48 unit tests
+cargo test                    # 49 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```
