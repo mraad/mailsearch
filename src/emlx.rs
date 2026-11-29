@@ -51,10 +51,15 @@ pub fn parse_bytes(raw: &[u8], max_body: usize) -> Result<Parsed> {
     let msg = MessageParser::default().parse(rfc822(raw)?).context("unparseable message")?;
     // body_text falls back to HTML-to-text when there is no text/plain part.
     let mut parts: Vec<Cow<str>> = (0..msg.text_body_count()).filter_map(|i| msg.body_text(i)).collect();
-    // multipart/alternative senders often ship a stub text/plain ("View in browser"); index the HTML too.
+    // multipart/alternative senders often ship a stub text/plain ("View in browser"); index the HTML
+    // text too, but only when it adds words: a full plain part plus its HTML twin is the body twice.
+    let plain = word_set(&parts.join("\n"));
     for id in msg.html_body.iter().filter(|id| !msg.text_body.contains(id)) {
         if let Some(PartType::Html(h)) = msg.part(*id).map(|p| &p.body) {
-            parts.push(html_to_text(h).into());
+            let text = html_to_text(h);
+            if covered(&plain, &word_set(&text)) < 0.8 {
+                parts.push(text.into());
+            }
         }
     }
     let body = parts.join("\n");
@@ -71,6 +76,19 @@ pub fn parse_bytes(raw: &[u8], max_body: usize) -> Result<Parsed> {
         bail!("empty message");
     }
     Ok(p)
+}
+
+/// Lowercase words of 3+ characters.
+fn word_set(s: &str) -> std::collections::HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_lowercase).collect()
+}
+
+/// Share of `other`'s words already in `base` (1.0 when `other` has none).
+fn covered(base: &std::collections::HashSet<String>, other: &std::collections::HashSet<String>) -> f64 {
+    if other.is_empty() {
+        return 1.0;
+    }
+    other.iter().filter(|w| base.contains(*w)).count() as f64 / other.len() as f64
 }
 
 pub fn parse_file(path: &Path, max_body: usize) -> Result<Parsed> {
@@ -137,6 +155,13 @@ mod tests {
         let p = parse_bytes(&emlx(m), 1 << 20).unwrap();
         assert!(p.body.contains("View in browser") && p.body.contains("Sale"), "{:?}", p.body);
         assert!(!p.body.contains("<b>"));
+    }
+
+    #[test]
+    fn full_plain_part_not_duplicated_by_html() {
+        let m = "Message-ID: <d@x>\r\nFrom: a@x\r\nContent-Type: multipart/alternative; boundary=\"B\"\r\n\r\n--B\r\nContent-Type: text/plain\r\n\r\nQuarterly report attached, revenue grew nicely.\r\n--B\r\nContent-Type: text/html\r\n\r\n<p>Quarterly <b>report</b> attached, revenue grew nicely.</p>\r\n--B--\r\n";
+        let p = parse_bytes(&emlx(m), 1 << 20).unwrap();
+        assert_eq!(p.body.matches("Quarterly").count(), 1, "{:?}", p.body);
     }
 
     #[test]

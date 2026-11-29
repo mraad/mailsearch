@@ -288,14 +288,14 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <p>Run <code>mailsearch</code> with no command in a terminal, or run <code>mailsearch tui</code>. Type a query. Results update after <code>tui.debounce_ms</code>. In search mode, the last word gets an automatic <code>*</code>, so results show before the word is complete.</p>
 <table>
   <tr><th>Key</th><th>Action</th></tr>
-  <tr><td>Enter</td><td>Open the selected message in Mail</td></tr>
+  <tr><td>Enter</td><td>Open the selected message in Mail. In ask mode, the first Enter after a change runs the search.</td></tr>
   <tr><td>Tab</td><td>Cycle the mode: search, regex, ask</td></tr>
   <tr><td>Up / Down</td><td>Select a result</td></tr>
   <tr><td>PgUp / PgDn</td><td>Scroll the preview 10 lines</td></tr>
   <tr><td>Ctrl-U</td><td>Clear the query</td></tr>
   <tr><td>Esc / Ctrl-C</td><td>Quit</td></tr>
 </table>
-<p>In ask mode, type a plain-English request, as for <code>ask</code> (see <a href="#usage-ask">Plain-English requests</a>). The border shows the parsed query, then the hit count, for example <code>from:acme invoice · since 2026-06-02 · 3 hits, 3 ms</code>.</p>
+<p>In ask mode, type a plain-English request, as for <code>ask</code>. The search does not run while you type. Press Enter to run it. Press Enter again to open the selected message. The rules are in <a href="#usage-ask">Plain-English requests</a>. The border shows the parsed query, then the hit count, for example <code>from:acme invoice · since 2026-06-02 · 3 hits, 3 ms</code>.</p>
 <p>Searches run on a separate thread. Keys are handled at once, also while a search runs. A new query stops the search in progress. The query box border shows <code>searching…</code>, then the hit count and the search time in ms. If a query is incomplete (for example an open quote), the border shows the error and the old results stay. The preview shows the first 2,000 body lines.</p>
 
 <h3 id="usage-agents">AI agents</h3>

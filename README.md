@@ -75,7 +75,7 @@ Run `mailsearch` (or `mailsearch tui`). Type to search; results update as you ty
 
 | Key | Action |
 | --- | --- |
-| Enter | Open the selected message in Mail |
+| Enter | Open the selected message in Mail. In ask mode, Enter first runs the search; press it again to open. |
 | Tab | Cycle mode: search → regex → ask (plain English, as in `ms ask`) |
 | Up / Down | Select a result |
 | PgUp / PgDn | Scroll the preview |

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 enum Mode {
     Fts,
     Regex,
-    /// Plain-English request, parsed by `ask::parse`.
+    /// Plain-English request, parsed by `ask::parse`. Searches on Enter, not while typing.
     Ask,
 }
 
@@ -70,6 +70,8 @@ struct App<'a> {
     searcher: Searcher,
     next_id: u64,
     pending: Option<Pending>,
+    /// Ask mode: the request changed since the last search; Enter searches instead of opening.
+    ask_edited: bool,
     query: String,
     mode: Mode,
     hits: Vec<db::Hit>,
@@ -155,8 +157,9 @@ impl<'a> App<'a> {
                     self.status = shown;
                     return;
                 }
+                // Submitted with Enter, so words are complete: no prefix match.
                 text = a.fts.clone().unwrap_or_default();
-                query.fts = a.fts.as_deref().map(prefix_last);
+                query.fts = a.fts.clone();
                 a.apply(&mut query);
                 label = Some(shown);
             }
@@ -287,7 +290,7 @@ impl<'a> App<'a> {
         let k = &self.cfg.tui.keys;
         f.render_widget(
             Line::from(format!(
-                " {}: open in Mail  {}: search/regex/ask  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  {}: quit",
+                " {}: open in Mail (ask: search first)  {}: search/regex/ask  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  {}: quit",
                 k.open, k.toggle_mode, k.quit
             ))
             .dim(),
@@ -304,6 +307,17 @@ impl<'a> App<'a> {
         self.scroll = 0;
     }
 
+    /// The query or mode changed: search after the debounce, or in ask mode wait for Enter.
+    fn edited(&mut self) {
+        if self.mode == Mode::Ask {
+            self.dirty = None;
+            self.ask_edited = true;
+            self.status = format!("{}: search", self.cfg.tui.keys.open);
+        } else {
+            self.dirty = Some(Instant::now());
+        }
+    }
+
     /// Returns false to quit.
     fn key(&mut self, code: KeyCode, mods: KeyModifiers) -> bool {
         let [open, toggle, quit] = self.keys;
@@ -311,6 +325,10 @@ impl<'a> App<'a> {
         match code {
             KeyCode::Char('c') if ctrl => return false,
             c if c == quit => return false,
+            c if c == open && self.mode == Mode::Ask && self.ask_edited => {
+                self.ask_edited = false;
+                self.search();
+            }
             c if c == open => {
                 self.load_preview();
                 if let Some((_, Some(m), _)) = &self.preview
@@ -325,7 +343,7 @@ impl<'a> App<'a> {
                     Mode::Regex => Mode::Ask,
                     Mode::Ask => Mode::Fts,
                 };
-                self.dirty = Some(Instant::now());
+                self.edited();
             }
             KeyCode::Up => self.step(-1),
             KeyCode::Down => self.step(1),
@@ -333,15 +351,15 @@ impl<'a> App<'a> {
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
             KeyCode::Char('u') if ctrl => {
                 self.query.clear();
-                self.dirty = Some(Instant::now());
+                self.edited();
             }
             KeyCode::Backspace => {
                 self.query.pop();
-                self.dirty = Some(Instant::now());
+                self.edited();
             }
             KeyCode::Char(ch) if !ctrl => {
                 self.query.push(ch);
-                self.dirty = Some(Instant::now());
+                self.edited();
             }
             _ => {}
         }
@@ -411,6 +429,7 @@ pub fn run(cfg: &Config) -> Result<()> {
         searcher: Searcher::spawn(&cfg.db_path())?,
         next_id: 0,
         pending: None,
+        ask_edited: false,
         query: String::new(),
         mode: Mode::Fts,
         hits: vec![],
@@ -439,6 +458,7 @@ mod tests {
             searcher: Searcher::spawn(&cfg.db_path()).unwrap(),
             next_id: 0,
             pending: None,
+            ask_edited: false,
             query: String::new(),
             mode: Mode::Fts,
             hits: vec![],
@@ -491,12 +511,18 @@ mod tests {
         assert!(app.hits.is_empty() && app.pending.is_none());
 
         app.mode = Mode::Ask;
-        app.query = "the email about lun".into();
-        app.search();
+        app.hits.clear();
+        for ch in "the email about lunch".chars() {
+            app.key(KeyCode::Char(ch), KeyModifiers::NONE);
+        }
+        assert!(app.dirty.is_none() && app.pending.is_none(), "ask mode must not search while typing");
+        assert_eq!(app.status, "enter: search");
+        app.key(KeyCode::Enter, KeyModifiers::NONE);
         wait(&mut app);
         assert_eq!(app.hits.len(), 1, "{}", app.status);
         assert_eq!(app.hits[0].subject, "Lunch plans");
-        assert!(app.status.starts_with("lun · 1 hits"), "{}", app.status);
+        assert!(app.status.starts_with("lunch · 1 hits"), "{}", app.status);
+        assert!(!app.ask_edited, "a second Enter opens the message instead of searching again");
 
         app.query = "the email about".into();
         app.search();
