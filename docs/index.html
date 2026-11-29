@@ -70,6 +70,9 @@ Last updated: 2026-11-29</p>
   <li>It opens a found message in the Mail app.</li>
 </ul>
 <p>mailsearch does not use Spotlight. It does not read the Mail database (<code>Envelope Index</code>). It never writes to <code>~/Library/Mail</code>.</p>
+<h3 id="privacy">Privacy and offline use</h3>
+<p>mailsearch runs only on your Mac. It sends no data to the network. It uses no AI model: <code>ask</code> uses fixed rules. The only network code is the optional MCP HTTP listener, on <code>127.0.0.1</code> only. All commands work with no network connection. This was verified on 2026-11-29 with the macOS sandbox and all network access denied.</p>
+<p class="caution">An AI agent that uses the MCP server can send the results to its own model. For example, Claude Code sends tool results to a model in the cloud. <code>cargo install</code> needs crates.io; for an air-gapped Mac, copy a built binary. <code>open</code> hands the message to the Mail app, which can connect to your mail servers.</p>
 <p>There are three front ends. All three use the same search functions:</p>
 <table>
   <tr><th>Front end</th><th>For</th><th>Start</th></tr>
