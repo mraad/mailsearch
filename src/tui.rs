@@ -74,6 +74,7 @@ struct App<'a> {
     hits: Vec<db::Hit>,
     list: ListState,
     status: String,
+    index_status: Option<(Option<i64>, i64)>,
     dirty: Option<Instant>,
     hl: Option<Regex>,
     preview: Option<(i64, Option<db::Message>, Text<'static>)>,
@@ -153,7 +154,14 @@ impl<'a> App<'a> {
             Mode::Regex => query.regex = Some(q),
             Mode::Ask => {
                 // Submitted with Enter, so words are complete: no prefix match.
-                query = crate::ask::parse(&q, chrono::Local::now(), query);
+                query = match crate::ask::parse(&q, chrono::Local::now(), query) {
+                    Ok(query) => query,
+                    Err(err) => {
+                        self.clear_results();
+                        self.status = format!("{err:#}");
+                        return;
+                    }
+                };
                 let shown = crate::ask::explain(&query, "%Y-%m-%d");
                 if query.is_empty() {
                     self.clear_results();
@@ -243,6 +251,14 @@ impl<'a> App<'a> {
         self.preview = Some((id, msg, text));
     }
 
+    fn refresh_index_status(&mut self) -> Result<()> {
+        let last_sync = db::last_sync(&self.conn)?;
+        if self.index_status.is_none_or(|(previous, _)| previous != last_sync) {
+            self.index_status = Some((last_sync, db::count(&self.conn)?));
+        }
+        Ok(())
+    }
+
     fn draw(&mut self, f: &mut Frame) {
         let [top, mid, help] = Layout::vertical([Constraint::Length(3), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
         let mode = match self.mode {
@@ -250,8 +266,19 @@ impl<'a> App<'a> {
             Mode::Regex => " Regex ",
             Mode::Ask => " Ask ",
         };
-        let input = Paragraph::new(self.query.as_str())
-            .block(Block::bordered().title(mode.bold()).title_bottom(Line::from(format!(" {} ", self.status)).right_aligned()));
+        let index_status = match self.index_status {
+            Some((Some(ts), total)) => {
+                let synced = crate::fmt_date(ts.div_euclid(1000), "%Y-%m-%d %H:%M:%S");
+                format!(" {total} indexed · synced {synced} ")
+            }
+            Some((None, total)) => format!(" {total} indexed · last sync unknown "),
+            None => " Index status unavailable ".into(),
+        };
+        let input = Paragraph::new(self.query.as_str()).block(
+            Block::bordered().title(mode.bold())
+                .title(Line::from(index_status).right_aligned())
+                .title_bottom(Line::from(format!(" {} ", self.status)).right_aligned())
+        );
         f.render_widget(input, top);
         f.set_cursor_position((top.x + 1 + self.query.chars().count() as u16, top.y + 1));
 
@@ -401,25 +428,32 @@ fn snippet_line(s: &str) -> Line<'static> {
 
 fn event_loop(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let debounce = Duration::from_millis(app.cfg.tui.debounce_ms);
+    let mut refresh_at = Instant::now();
     loop {
         app.poll_results();
+        if Instant::now() >= refresh_at {
+            if app.refresh_index_status().is_err() {
+                app.index_status = None;
+            }
+            refresh_at = Instant::now() + Duration::from_secs(5);
+        }
+        if app.dirty.is_some_and(|t| t.elapsed() >= debounce) {
+            app.search();
+        }
         term.draw(|f| app.draw(f))?;
-        let mut wait = match app.dirty {
-            Some(t) => debounce.saturating_sub(t.elapsed()),
-            None => Duration::from_secs(3600),
-        };
+        let mut wait = refresh_at.saturating_duration_since(Instant::now());
+        if let Some(t) = app.dirty {
+            wait = wait.min(debounce.saturating_sub(t.elapsed()));
+        }
         if app.pending.is_some() {
             wait = wait.min(Duration::from_millis(20)); // check for the worker's result
         }
-        if event::poll(wait)? {
-            if let Event::Key(k) = event::read()?
-                && k.kind != KeyEventKind::Release
-                && !app.key(k.code, k.modifiers)
-            {
-                return Ok(());
-            }
-        } else if app.dirty.is_some() {
-            app.search();
+        if event::poll(wait)?
+            && let Event::Key(k) = event::read()?
+            && k.kind != KeyEventKind::Release
+            && !app.key(k.code, k.modifiers)
+        {
+            return Ok(());
         }
     }
 }
@@ -428,7 +462,6 @@ pub fn run(cfg: &Config) -> Result<()> {
     let k = &cfg.tui.keys;
     let keys = [parse_key(&k.open)?, parse_key(&k.toggle_mode)?, parse_key(&k.quit)?];
     let conn = db::open_ro(&cfg.db_path())?;
-    let total = db::count(&conn)?;
     let mut app = App {
         cfg,
         conn,
@@ -440,7 +473,8 @@ pub fn run(cfg: &Config) -> Result<()> {
         mode: Mode::Fts,
         hits: vec![],
         list: ListState::default(),
-        status: format!("{total} messages indexed"),
+        status: String::new(),
+        index_status: None,
         dirty: None,
         hl: None,
         preview: None,
@@ -470,6 +504,7 @@ mod tests {
             hits: vec![],
             list: ListState::default(),
             status: String::new(),
+            index_status: None,
             dirty: None,
             hl: None,
             preview: None,
@@ -494,7 +529,8 @@ mod tests {
         let c = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
         for (i, subj) in ["Invoice March", "Lunch plans"].iter().enumerate() {
             let p = crate::emlx::Parsed { msgid: format!("{i}@x"), subject: subj.to_string(), date: i as i64 + 1, to: "Witt".into(), body: "hello".into(), ..Default::default() };
-            db::upsert(&c, &format!("/{i}.emlx"), 1, 1, "INBOX", Some(&p)).unwrap();
+            let mailbox = if i == 0 { "Sent Mail" } else { "INBOX" };
+            db::upsert(&c, &format!("/{i}.emlx"), 1, 1, mailbox, Some(&p)).unwrap();
         }
         let mut app = app_with_db(&cfg);
         app.query = "invo".into();
@@ -544,6 +580,13 @@ mod tests {
         assert_eq!(app.hits.len(), 1, "{}", app.status);
         assert_eq!(app.hits[0].subject, "Lunch plans");
 
+        app.query = r#"Show last email to Witt in mailbox "Sent Mail""#.into();
+        app.search();
+        wait(&mut app);
+        assert_eq!(app.hits.len(), 1, "{}", app.status);
+        assert_eq!(app.hits[0].subject, "Invoice March");
+        assert!(app.status.contains(r#"mailbox:"Sent Mail""#), "{}", app.status);
+
         app.load_preview();
         assert!(app.preview.is_some());
         app.query = "the email about".into();
@@ -551,6 +594,11 @@ mod tests {
         assert!(app.hits.is_empty() && app.pending.is_none());
         assert!(app.list.selected().is_none() && app.preview.is_none());
         assert_eq!(app.status, "(nothing to search)");
+
+        app.query = "last 999999999 months".into();
+        app.search();
+        assert!(app.pending.is_none());
+        assert_eq!(app.status, "relative date is out of range");
     }
 
     #[test]

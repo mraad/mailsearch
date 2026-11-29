@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.6.10", features = ["derive"] }
 globset = "0.4.22"
@@ -14,17 +15,15 @@ notify-debouncer-full = "0.8.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 rayon = "1.12.0"
 regex = "1.13.2"
-rmcp = { version = "3.12.0", features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.12.0", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
 rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_yaml_ng = "0.10.0"
-tokio = { version = "1.54.1", features = ["rt", "io-std"] }
-walkdir = "2.5.1"
-
-[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt", "io-std", "net"] }
 tempfile = "3.27.0"
+walkdir = "2.5.1"
 
 [profile.release]
 opt-level = 3

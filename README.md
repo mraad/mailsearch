@@ -1,6 +1,6 @@
 # mailsearch
 
-Fast search for Apple Mail on macOS. One Rust binary gives a command-line tool (CLI), an interactive text screen (TUI), and an MCP server for AI agents.
+Fast search for Apple Mail on macOS. One Rust binary gives a command-line tool (CLI), an interactive text screen (TUI), and an MCP server for AI agents over stdio or local Streamable HTTP.
 
 Last updated: 2026-11-29. Version: 0.1.0.
 
@@ -46,7 +46,7 @@ There are three front ends. All three use the same search code.
 | --- | --- | --- |
 | CLI | Terminal use and scripts | `mailsearch search ...`, `mailsearch ask ...` |
 | TUI | Search as you type, with a preview pane | `mailsearch` |
-| MCP server | AI agents that use the Model Context Protocol, for example Claude Code | `mailsearch mcp` |
+| MCP server | AI agents that use the Model Context Protocol, for example Claude Code | [Connect over stdio or HTTP](#92-mcp-server) |
 
 The short name `ms` works for every command if you make the alias in [Install](#4-install).
 
@@ -271,10 +271,11 @@ $ mailsearch search --regex '\$[0-9]+\.[0-9]{2}' --field body
 | `--sort rank` | Most relevant first. Default. |
 | `--sort date` | Newest first. A regex-only search always sorts by date. |
 | `-s DATE`, `--since DATE` | Only mail on or after `YYYY-MM-DD`, or in the last N days (`30d`) |
+| `--mailbox NAME` | Match the exact mailbox name shown in results. Works on its own or with other search terms. |
 
 ### 6.5 Show and open a message
 
-Each search saves its result list. A number refers to that list.
+Each CLI search saves its result list for the index it used. Run a fresh search before using a number after switching indexes or when the cached result is stale.
 
 ```sh
 mailsearch show 1                       # headers and body of result 1
@@ -329,14 +330,23 @@ The first line shows the parsed query. Examine it. If it is not what you want, u
 
 All other words are keywords. Filters combine: `invoices last month on Mondays` gives `invoices · since 2026-10-30 · Mondays`.
 
+Use `in mailbox NAME` to search one mailbox. Match the name as shown in results, including capitalization and any parent path. Quote names with spaces.
+
+```sh
+mailsearch search --mailbox '[Gmail]/Sent Mail' 'to:"Dana Lee"' --sort date --limit 1
+mailsearch ask 'Show last email to Dana Lee in mailbox "[Gmail]/Sent Mail"'
+```
+
+The same request works in TUI Ask mode. The mailbox limits the search before the newest result is selected.
+
 ### 7.2 Limits of `ask`
 
 - A month name is a date only after `in`, `on`, `during`, `since`, `after`, `before`, or `last`, or next to a day or year number. A bare month name stays a keyword: `invoice march` searches for both words. This keeps the word `may` searchable.
 - A month or day without a year is the most recent one that has started. On 2026-11-29, `in December` means December 2025, and `in November` means November 2026.
 - Month names are English. Short forms are the first three letters (`Mar`, `Dec`) and `Sept`.
 - Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match `at 10 pm`.
-- A request with only a date or time shows all mail in that range, newest first.
-- If a request has no keyword and no date, `ask` stops with exit code 2. The error is `no search words or dates found in the request`.
+- A request with only a mailbox, date, or time shows matching mail newest first.
+- If a request has no search words or filters, `ask` stops with exit code 2.
 
 ## 8. Search in the TUI
 
@@ -347,7 +357,7 @@ The results show after 100 ms (`tui.debounce_ms`). In search mode, the last word
 
 The screen has three parts:
 
-- **Query box** (top). The title shows the mode. The bottom border shows the hit count and the search time.
+- **Query box** (top). The title shows the mode, indexed-message count, and time of the last completed sync. It refreshes every five seconds. An older index shows “last sync unknown” until `index` or `watch` completes a sync. The bottom border shows the query status.
 - **Results** (left). Each result shows date, sender, subject, and snippet.
 - **Preview** (right). It shows the selected message, with matches highlighted. It shows the first 2,000 body lines.
 
@@ -405,15 +415,70 @@ Use the exit code to check the result:
 
 ### 9.2 MCP server
 
-Register the server with Claude Code:
+Build and install MailSearch, then run `mailsearch index` if you do not already have an index. Choose one transport for each client setup.
+
+| Transport | Who starts MailSearch | What the client needs |
+| --- | --- | --- |
+| Stdio (default) | The client | Executable path and arguments |
+| Streamable HTTP | You | The URL printed by MailSearch at startup |
+
+#### Stdio
+
+The client starts MailSearch. Use the full path to the installed binary and pass `mcp --transport stdio`. A plain `mailsearch mcp` also uses stdio.
+
+```json
+{
+  "mcpServers": {
+    "mailsearch": {
+      "command": "/Users/YOUR_USER/.cargo/bin/mailsearch",
+      "args": ["mcp", "--transport", "stdio"]
+    }
+  }
+}
+```
+
+In Claude Code, register the same settings with:
 
 ```sh
-claude mcp add mailsearch -- ~/.cargo/bin/mailsearch mcp
+claude mcp add --transport stdio mailsearch -- ~/.cargo/bin/mailsearch mcp --transport stdio
 ```
+
+#### Streamable HTTP
+
+Start MailSearch in a terminal and leave it running while the client is connected.
+
+```sh
+mailsearch mcp --transport http
+```
+
+Use Streamable HTTP in the client and set the endpoint to `http://127.0.0.1:8787/mcp`. The server listens on IPv4 loopback and uses no authentication. Clients running on the same Mac can query the local mail index. Set `--port` and update the URL if you need a different port.
+
+```json
+{
+  "mcpServers": {
+    "mailsearch": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/mcp"
+    }
+  }
+}
+```
+
+In Claude Code, register the URL with:
+
+```sh
+claude mcp add --transport http mailsearch http://127.0.0.1:8787/mcp
+```
+
+#### Check the connection
+
+In Claude Code, run `claude mcp list` or open `/mcp`. A connected server exposes `search_mail` unless you disabled it in `mcp.enabled_tools`. For a custom MailSearch config, pass `--config /path/to/config.yaml` to the server command. In a stdio client, set `args` to `["--config", "/path/to/config.yaml", "mcp", "--transport", "stdio"]`.
+
+If the HTTP client cannot connect, check that the server is still running and that the URL matches the startup message, including `/mcp`. If the port is already in use, start the server with `--port 8788` and use `http://127.0.0.1:8788/mcp`.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `search_mail` | `query`, `regex`, `field`, `since`, `limit`, `sort`. All are optional. Give `query`, `regex`, or both. | JSON lines, as in 9.1, or `no matches` |
+| `search_mail` | `query`, `regex`, `field`, `since`, `mailbox`, `limit`, `sort`. Give search text, regex, a date, or an exact mailbox name. | JSON lines, as in 9.1, or `no matches` |
 | `get_message` | `id`: row id or Message-ID | One JSON object with the full body |
 | `open_in_mail` | `id`: row id or Message-ID | `opened: SUBJECT` |
 
@@ -555,12 +620,12 @@ The spike embedded 512 messages with the model `BAAI/bge-small-en-v1.5`. The uni
 | `mailsearch` | Start the TUI (in a terminal) |
 | `mailsearch index [--rebuild]` | Sync the index. `--rebuild` deletes the index and makes it again. |
 | `mailsearch watch` | Sync, then sync again after each change. Runs until stopped. |
-| `mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [-l N] [--sort rank\|date]` | Search. Give QUERY, `-r`, or both. |
+| `mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [--mailbox NAME] [-l N] [--sort rank\|date]` | Search by text, regex, date, or mailbox. |
 | `mailsearch ask WORDS... [-l N] [--sort rank\|date]` | Search with a plain-English request |
 | `mailsearch show KEY` | Print headers and body. KEY is a result number or a Message-ID. |
 | `mailsearch open KEY` | Open the message in Mail.app |
 | `mailsearch tui` | Start the TUI |
-| `mailsearch mcp` | Start the MCP server on stdin and stdout |
+| `mailsearch mcp [--transport stdio\|http] [--port PORT]` | Start the MCP server. Defaults to stdio. HTTP listens on loopback port 8787 by default. |
 | `mailsearch config init [--force]` | Write the default config file. `--force` replaces a file that exists. |
 | `mailsearch config show` | Print the settings in effect, as YAML |
 
@@ -607,7 +672,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 | `src/chunk.rs` | Phase 2: split messages into chunks for embedding (tests only for now) |
 | `src/sync.rs` | Full sync and `watch` |
 | `src/tui.rs` | TUI |
-| `src/mcp.rs` | MCP server |
+| `src/mcp.rs` | MCP server over stdio or local Streamable HTTP |
 | `config.example.yaml` | Every config key with its default |
 | `launchd/local.mailsearch.plist` | launchd service template |
 | `docs/index.html` | One-page HTML summary of this guide |

@@ -2,7 +2,7 @@
 
 use crate::config::{Config, MailboxFilter};
 use crate::{db, emlx};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use notify::RecursiveMode;
 use notify_debouncer_full::new_debouncer;
 use rayon::prelude::*;
@@ -31,29 +31,44 @@ struct Entry {
     mailbox: String,
 }
 
-fn scan(root: &Path, filter: &MailboxFilter) -> Vec<Entry> {
-    WalkDir::new(root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().is_file() && e.path().extension().is_some_and(|x| x == "emlx"))
-        .filter_map(|e| {
-            let mailbox = emlx::mailbox_of(e.path().strip_prefix(root).ok()?);
-            if !filter.allows(&mailbox) {
-                return None;
-            }
-            let md = e.metadata().ok()?;
-            let mtime = md.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-            Some(Entry { path: e.path().to_str()?.to_string(), mtime, size: md.len() as i64, mailbox })
-        })
-        .collect()
+fn scan(root: &Path, filter: &MailboxFilter) -> Result<Vec<Entry>> {
+    ensure!(root.metadata().with_context(|| format!("read mail root {}", root.display()))?.is_dir(),
+        "mail root is not a directory: {}", root.display());
+
+    let mut entries = Vec::new();
+    for entry in WalkDir::new(root) {
+        let e = entry?;
+        if !e.file_type().is_file() || e.path().extension().is_none_or(|x| x != "emlx") {
+            continue;
+        }
+        let mailbox = emlx::mailbox_of(e.path().strip_prefix(root)?);
+        if !filter.allows(&mailbox) {
+            continue;
+        }
+        let path = e.path().to_str().with_context(|| format!("non-UTF-8 mail path: {}", e.path().display()))?;
+        let md = e.metadata()?;
+        let mtime = md.modified()?.duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        entries.push(Entry { path: path.to_string(), mtime, size: md.len() as i64, mailbox });
+    }
+    Ok(entries)
+}
+
+pub fn index(cfg: &Config, rebuild: bool, progress: bool) -> Result<Stats> {
+    let t = Instant::now();
+    let entries = scan(&cfg.mail_root()?, &cfg.mailbox_filter()?)?;
+    let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, rebuild)?;
+    reconcile_entries(&mut conn, cfg, progress, entries, t)
 }
 
 /// Make the index match the store: add new, re-parse changed (mtime/size), delete gone or now-excluded files.
 /// Writes in batches so an interrupted first run keeps its progress.
 pub fn reconcile(conn: &mut Connection, cfg: &Config, progress: bool) -> Result<Stats> {
     let t = Instant::now();
-    let root = cfg.mail_root()?;
-    let entries = scan(&root, &cfg.mailbox_filter()?);
+    let entries = scan(&cfg.mail_root()?, &cfg.mailbox_filter()?)?;
+    reconcile_entries(conn, cfg, progress, entries, t)
+}
+
+fn reconcile_entries(conn: &mut Connection, cfg: &Config, progress: bool, entries: Vec<Entry>, t: Instant) -> Result<Stats> {
     let mut known = db::load_files(conn)?;
     let mut st = Stats { scanned: entries.len(), ..Default::default() };
 
@@ -100,6 +115,7 @@ pub fn reconcile(conn: &mut Connection, cfg: &Config, progress: bool) -> Result<
         eprintln!();
     }
     st.total = db::count(conn)?;
+    db::record_sync(conn, chrono::Utc::now().timestamp_millis())?;
     st.seconds = t.elapsed().as_secs_f64();
     Ok(st)
 }
@@ -172,10 +188,14 @@ mod tests {
             ..Config::default()
         };
         let mut c = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
+        assert_eq!(db::last_sync(&c).unwrap(), None);
         let s = reconcile(&mut c, &cfg, false).unwrap();
         assert_eq!((s.added, s.failed, s.total), (3, 1, 2), "Junk excluded, garbage recorded as failed");
 
+        assert!(db::last_sync(&c).unwrap().is_some());
+        db::record_sync(&c, 1).unwrap();
         let s = reconcile(&mut c, &cfg, false).unwrap();
+        assert!(db::last_sync(&c).unwrap().unwrap() > 1);
         assert_eq!((s.added, s.updated, s.deleted), (0, 0, 0), "no-op second run");
 
         write_emlx(&inbox.join("1.emlx"), "alphaprime-longer");
@@ -184,5 +204,12 @@ mod tests {
         assert_eq!((s.updated, s.deleted, s.total), (1, 1, 1));
         let q = db::Query { fts: Some("alphaprime".into()), ..db::Query::new(&cfg.search) };
         assert_eq!(db::search(&c, &q).unwrap().len(), 1);
+
+        let last_sync = db::last_sync(&c).unwrap();
+        std::fs::rename(&root, d.path().join("offline")).unwrap();
+        assert!(reconcile(&mut c, &cfg, false).is_err());
+        assert!(index(&cfg, true, false).is_err());
+        assert_eq!(db::count(&c).unwrap(), 1);
+        assert_eq!(db::last_sync(&c).unwrap(), last_sync);
     }
 }

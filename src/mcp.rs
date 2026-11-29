@@ -1,13 +1,21 @@
-//! MCP server over stdio. Thin wrapper over the same db functions the CLI uses.
+//! MCP server over stdio or Streamable HTTP. Both use the same search functions as the CLI.
 
 use crate::config::{Config, Field, Sort};
 use crate::db;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum Transport {
+    Stdio,
+    Http,
+}
 
 #[derive(Clone)]
 pub struct MailSearch {
@@ -29,6 +37,9 @@ pub struct SearchArgs {
     /// Only mail on/after this date: YYYY-MM-DD, or "30d" for the last 30 days.
     #[serde(default)]
     pub since: Option<String>,
+    /// Only this mailbox, using its exact name as shown in results.
+    #[serde(default)]
+    pub mailbox: Option<String>,
     /// Max results.
     #[serde(default)]
     pub limit: Option<usize>,
@@ -67,9 +78,9 @@ impl MailSearch {
         db::get_message(&self.conn()?, id).map_err(err)?.ok_or_else(|| "no such message".into())
     }
 
-    #[tool(description = "Search the user's Apple Mail (all accounts, From/To/Cc/Subject/body). Returns JSON lines: id, msgid, date (unix), from, to, subject, mailbox, snippet, path. Give query, regex, or both.")]
+    #[tool(description = "Search the user's Apple Mail (all accounts, From/To/Cc/Subject/body). Returns JSON lines: id, msgid, date (unix), from, to, subject, mailbox, snippet, path. Give query, regex, mailbox, or a date filter. Filters can be combined.")]
     async fn search_mail(&self, Parameters(a): Parameters<SearchArgs>) -> Result<String, String> {
-        let mut q = db::Query { fts: a.query, regex: a.regex, ..db::Query::new(&self.cfg.search) };
+        let mut q = db::Query { fts: a.query, regex: a.regex, mailbox: a.mailbox, ..db::Query::new(&self.cfg.search) };
         q.since = a.since.as_deref().map(db::parse_since).transpose().map_err(err)?;
         q.field = a.field.unwrap_or(q.field);
         q.limit = a.limit.unwrap_or(q.limit).min(self.cfg.mcp.max_limit);
@@ -108,10 +119,28 @@ impl ServerHandler for MailSearch {
     }
 }
 
-pub fn run(cfg: Config) -> Result<()> {
+pub fn run(cfg: Config, transport: Transport, port: u16) -> Result<()> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
-        let svc = MailSearch::new(cfg).serve(rmcp::transport::stdio()).await?;
-        svc.waiting().await?;
+        let server = MailSearch::new(cfg);
+        match transport {
+            Transport::Stdio => {
+                let svc = server.serve(rmcp::transport::stdio()).await?;
+                svc.waiting().await?;
+            }
+            Transport::Http => {
+                let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await
+                    .with_context(|| format!("listen on 127.0.0.1:{port}"))?;
+                let config = StreamableHttpServerConfig::default().enforce_origin_validation();
+                let service = StreamableHttpService::new(
+                    move || Ok(server.clone()),
+                    Arc::new(LocalSessionManager::default()),
+                    config,
+                );
+                let app = axum::Router::new().route_service("/mcp", service);
+                eprintln!("MCP Streamable HTTP listening at http://{}/mcp", listener.local_addr()?);
+                axum::serve(listener, app).await?;
+            }
+        }
         Ok(())
     })
 }

@@ -50,19 +50,25 @@ fn truncate(mut s: String, max: usize) -> String {
 pub fn parse_bytes(raw: &[u8], max_body: usize) -> Result<Parsed> {
     let msg = MessageParser::default().parse(rfc822(raw)?).context("unparseable message")?;
     // body_text falls back to HTML-to-text when there is no text/plain part.
-    let mut parts: Vec<Cow<str>> = (0..msg.text_body_count()).filter_map(|i| msg.body_text(i)).collect();
+    let parts: Vec<Cow<str>> = (0..msg.text_body_count()).filter_map(|i| msg.body_text(i)).collect();
     // multipart/alternative senders often ship a stub text/plain ("View in browser"); index the HTML
     // text too, but only when it adds words: a full plain part plus its HTML twin is the body twice.
-    let plain = word_set(&parts.join("\n"));
+    let mut body = parts.join("\n");
+    let mut plain = None;
+    let mut has_parts = !parts.is_empty();
     for id in msg.html_body.iter().filter(|id| !msg.text_body.contains(id)) {
         if let Some(PartType::Html(h)) = msg.part(*id).map(|p| &p.body) {
             let text = html_to_text(h);
-            if covered(&plain, &word_set(&text)) < 0.8 {
-                parts.push(text.into());
+            let plain = plain.get_or_insert_with(|| word_set(&body));
+            if covered(plain, &word_set(&text)) < 0.8 {
+                if has_parts {
+                    body.push('\n');
+                }
+                body.push_str(&text);
+                has_parts = true;
             }
         }
     }
-    let body = parts.join("\n");
     let p = Parsed {
         msgid: msg.message_id().unwrap_or_default().to_string(),
         date: msg.date().map(|d| d.to_timestamp()).unwrap_or(0),

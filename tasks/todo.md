@@ -59,7 +59,7 @@
 ## Phase 3: plain-English requests
 
 - [x] `ask` with a rule-based Rust parser (sender, recipient, keywords, phrases, OR/NOT, relative and absolute dates); `Query.until`; date-only queries
-- [ ] TUI: an "ask" mode next to search/regex
+- [x] TUI: an "ask" mode next to search/regex
 - [ ] MCP: optional `ask_mail(prompt)` tool (agents can already call `search_mail`)
 - [ ] Only if the rules miss real requests: model fallback (local LLM via candle/mistral.rs, or Apple Foundation Models via a Swift helper); always show the parsed query
 

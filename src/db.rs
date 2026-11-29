@@ -19,14 +19,16 @@ pub fn open_rw(path: &Path, tokenizer: &str, rebuild: bool) -> Result<Connection
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(10))?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    register_regexp(&conn)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if rebuild {
-        conn.execute_batch("DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;")?;
+        tx.execute_batch("DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;")?;
     }
     let tok_sql = tokenizer.replace('\'', "''");
-    conn.execute_batch(&format!(
+    tx.execute_batch(&format!(
         "CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
          CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
                                           mtime INTEGER NOT NULL, size INTEGER NOT NULL);
@@ -36,17 +38,17 @@ pub fn open_rw(path: &Path, tokenizer: &str, rebuild: bool) -> Result<Connection
              tokenize='{tok_sql}');"
     ))?;
     let stored: Option<String> =
-        conn.query_row("SELECT v FROM meta WHERE k='tokenizer'", [], |r| r.get(0)).optional()?;
+        tx.query_row("SELECT v FROM meta WHERE k='tokenizer'", [], |r| r.get(0)).optional()?;
     match stored {
         None => {
-            conn.execute("INSERT INTO meta VALUES('tokenizer', ?)", [tokenizer])?;
+            tx.execute("INSERT INTO meta VALUES('tokenizer', ?)", [tokenizer])?;
         }
         Some(s) if s != tokenizer => {
             bail!("index uses tokenizer {s:?} but config says {tokenizer:?}; run `mailsearch index --rebuild`")
         }
         _ => {}
     }
-    register_regexp(&conn)?;
+    tx.commit()?;
     Ok(conn)
 }
 
@@ -118,11 +120,26 @@ pub fn count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT count(*) FROM msgs_docsize", [], |r| r.get(0))?)
 }
 
+/// The latest completed sync, in Unix milliseconds. Older indexes have no marker yet.
+pub fn last_sync(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT CAST(v AS INTEGER) FROM meta WHERE k = 'last_sync_ms'", [], |r| r.get(0)).optional()?)
+}
+
+pub fn record_sync(conn: &Connection, timestamp: i64) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta(k, v) VALUES('last_sync_ms', ?)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        [timestamp],
+    )?;
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct Query {
     pub fts: Option<String>,
     pub regex: Option<String>,
     pub field: Field,
+    pub mailbox: Option<String>,
     pub since: Option<i64>,
     /// Exclusive upper bound on date (unix seconds).
     pub until: Option<i64>,
@@ -137,14 +154,15 @@ pub struct Query {
 impl Query {
     /// Empty query with field/limit/sort defaults from config; callers set what they were given.
     pub fn new(cfg: &SearchCfg) -> Self {
-        Self { fts: None, regex: None, field: cfg.default_field, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
+        Self { fts: None, regex: None, field: cfg.default_field, mailbox: None, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
     }
 
-    /// No words, no regex and no date/time filter. Date or time filters alone are a valid query.
+    /// A mailbox, date, or time filter can be used without search text.
     pub fn is_empty(&self) -> bool {
         let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
         blank(&self.fts)
             && blank(&self.regex)
+            && blank(&self.mailbox)
             && self.since.is_none()
             && self.until.is_none()
             && self.weekday.is_none()
@@ -156,7 +174,9 @@ impl Query {
 pub fn parse_since(s: &str) -> Result<i64> {
     if let Some(n) = s.strip_suffix('d') {
         let days: i64 = n.parse().with_context(|| format!("bad since {s:?}"))?;
-        return Ok(chrono::Utc::now().timestamp() - days * 86_400);
+        return days.checked_mul(86_400)
+            .and_then(|span| chrono::Utc::now().timestamp().checked_sub(span))
+            .with_context(|| format!("since is out of range: {s:?}"));
     }
     let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("bad since {s:?} (use YYYY-MM-DD or 30d)"))?;
     Ok(d.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).earliest().context("bad date")?.timestamp())
@@ -322,6 +342,10 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
         sql += &format!(" AND regexp(?, {})", field_expr(q.field));
         args.push(r.to_string().into());
     }
+    if let Some(mailbox) = q.mailbox.as_deref().filter(|s| !s.trim().is_empty()) {
+        sql += " AND mailbox = ?";
+        args.push(mailbox.to_string().into());
+    }
     if let Some(s) = q.since {
         sql += " AND date >= ?";
         args.push(s.into());
@@ -456,6 +480,25 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_filters_before_sorting_and_limiting() {
+        let (_d, c) = db();
+        let mut query = q(None, None);
+        query.mailbox = Some("INBOX".into());
+        query.limit = 1;
+        assert_eq!(search(&c, &query).unwrap()[0].path, "/b.emlx");
+
+        query.mailbox = Some("[Gmail]/All Mail".into());
+        assert_eq!(search(&c, &query).unwrap()[0].path, "/b2.emlx");
+
+        query.fts = Some("invoice".into());
+        assert!(search(&c, &query).unwrap().is_empty());
+        query.regex = Some("invoice".into());
+        query.fts = None;
+        query.mailbox = Some("INBOX".into());
+        assert_eq!(search(&c, &query).unwrap()[0].path, "/a.emlx");
+    }
+
+    #[test]
     fn fts_word_phrase_prefix_column() {
         let (_d, c) = db();
         assert_eq!(search(&c, &q(Some("invoice"), None)).unwrap().len(), 1);
@@ -573,6 +616,9 @@ mod tests {
         drop(c);
         let e = open_rw(&d.path().join("i.db"), "unicode61", false).unwrap_err().to_string();
         assert!(e.contains("--rebuild"), "{e}");
+        assert!(open_rw(&d.path().join("i.db"), "nonexistent", true).is_err());
+        let original = open_ro(&d.path().join("i.db")).unwrap();
+        assert_eq!(count(&original).unwrap(), 3);
         assert!(open_rw(&d.path().join("i.db"), "unicode61", true).is_ok());
     }
 

@@ -8,6 +8,7 @@
 //! next to a day or year number; a bare "march" or "may" stays a keyword.
 
 use crate::db::Query;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
 
 const WEEKDAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -175,9 +176,22 @@ fn name_term(col: &str, words: &[String]) -> String {
 }
 
 /// Fill `base` (limit, sort, field from config) with the words and date/time filters of `prompt`.
-pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
-    let day = |d: NaiveDate| Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap().timestamp();
+pub fn parse(prompt: &str, now: DateTime<Local>, mut base: Query) -> Result<Query> {
+    let day = |d: NaiveDate| {
+        Local.from_local_datetime(&d.and_time(chrono::NaiveTime::MIN)).earliest()
+            .map(|date| date.timestamp()).with_context(|| format!("no local midnight for {d}"))
+    };
     let today = now.date_naive();
+    let days_before = |count: i64, unit: i64| {
+        count.checked_mul(unit).and_then(Duration::try_days)
+            .and_then(|span| today.checked_sub_signed(span))
+            .context("relative date is out of range")
+    };
+    let seconds_before = |count: i64, unit: i64| {
+        count.checked_mul(unit).and_then(Duration::try_seconds)
+            .and_then(|span| now.checked_sub_signed(span))
+            .map(|date| date.timestamp()).context("relative date is out of range")
+    };
     let toks = tokens(prompt);
     let low: Vec<String> = toks.iter().map(|t| t.to_lowercase()).collect();
     let (mut since, mut until) = (None, None);
@@ -195,6 +209,12 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         let w = low[i].as_str();
         let next = low.get(i + 1).map(String::as_str);
         let next2 = low.get(i + 2).map(String::as_str);
+        if w == "in" && next == Some("mailbox") {
+            let name = toks.get(i + 2).context("expected a name after in mailbox")?;
+            base.mailbox = Some(name.trim_matches('"').to_string());
+            i += 3;
+            continue;
+        }
         // Sub-day units count back from now; day units use calendar days.
         let unit_secs = |u: Option<&str>| match u {
             Some("minute" | "minutes" | "min" | "mins") => Some(60),
@@ -232,10 +252,10 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         // Month-name dates: "in March", "March 3", "since Jan 2025", "in 2025".
         if let Some((prep, s, e, used)) = month_phrase(&low, i, today) {
             match prep {
-                Some("since") => since = Some(day(s)),
-                Some("after") => since = Some(day(e)),
-                Some("before") => until = Some(day(s)),
-                _ => (since, until) = (Some(day(s)), Some(day(e))),
+                Some("since") => since = Some(day(s)?),
+                Some("after") => since = Some(day(e)?),
+                Some("before") => until = Some(day(s)?),
+                _ => (since, until) = (Some(day(s)?), Some(day(e)?)),
             }
             i += used;
             continue;
@@ -248,7 +268,7 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
             hours = Some(span);
             1
         } else if let (Some("this"), Some(span)) = (Some(w), next.and_then(part_of_day)) {
-            since = Some(day(today)); // "this morning"
+            since = Some(day(today)?); // "this morning"
             hours = Some(span);
             2
         } else if w == "at" && let Some((h, _, u)) = clock(&low, i + 1, true) {
@@ -280,64 +300,64 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         let used = match (w, next, next2) {
             // "2 hours ago", "an hour ago", "last hour", "past 30 minutes": since that moment.
             (n, u, Some("ago")) if count(n).is_some() && unit_secs(u).is_some() => {
-                since = Some(now.timestamp() - count(n).unwrap() * unit_secs(u).unwrap());
+                since = Some(seconds_before(count(n).unwrap(), unit_secs(u).unwrap())?);
                 3
             }
             ("last" | "past", Some(n), u) if number(n).is_some() && unit_secs(u).is_some() => {
-                since = Some(now.timestamp() - number(n).unwrap() * unit_secs(u).unwrap());
+                since = Some(seconds_before(number(n).unwrap(), unit_secs(u).unwrap())?);
                 3
             }
             ("last" | "past", u, _) if unit_secs(u).is_some() => {
-                since = Some(now.timestamp() - unit_secs(u).unwrap());
+                since = Some(seconds_before(1, unit_secs(u).unwrap())?);
                 2
             }
             ("today", ..) => {
-                since = Some(day(today));
+                since = Some(day(today)?);
                 1
             }
             ("yesterday", ..) => {
-                since = Some(day(today - Duration::days(1)));
-                until = Some(day(today));
+                since = Some(day(days_before(1, 1)?)?);
+                until = Some(day(today)?);
                 1
             }
             // "3 days ago" = that calendar day; "2 weeks ago" = that 7-day span.
             (n, u, Some("ago")) if count(n).is_some() && unit_days(u).is_some() => {
                 let span = unit_days(u).unwrap();
-                let start = today - Duration::days(count(n).unwrap() * span);
-                since = Some(day(start));
-                until = Some(day(start + Duration::days(span)));
+                let start = days_before(count(n).unwrap(), span)?;
+                since = Some(day(start)?);
+                until = Some(day(start.checked_add_signed(Duration::days(span)).context("relative date is out of range")?)?);
                 3
             }
             // "last 3 days", "past two weeks"
             ("last" | "past", Some(n), u) if number(n).is_some() && unit_days(u).is_some() => {
-                since = Some(day(today - Duration::days(number(n).unwrap() * unit_days(u).unwrap())));
+                since = Some(day(days_before(number(n).unwrap(), unit_days(u).unwrap())?)?);
                 3
             }
             ("last" | "past", u, _) if unit_days(u).is_some() => {
-                since = Some(day(today - Duration::days(unit_days(u).unwrap())));
+                since = Some(day(days_before(1, unit_days(u).unwrap())?)?);
                 2
             }
             ("this", Some("week"), _) => {
-                since = Some(day(today - Duration::days(today.weekday().num_days_from_monday() as i64)));
+                since = Some(day(days_before(today.weekday().num_days_from_monday() as i64, 1)?)?);
                 2
             }
             ("this", Some("month"), _) => {
-                since = Some(day(today.with_day(1).unwrap()));
+                since = Some(day(today.with_day(1).unwrap())?);
                 2
             }
             ("since" | "after", Some(d), _) if date(d).is_some() => {
                 let d = date(d).unwrap();
-                since = Some(day(if w == "after" { d + Duration::days(1) } else { d }));
+                since = Some(day(if w == "after" { d.succ_opt().context("date is out of range")? } else { d })?);
                 2
             }
             ("before", Some(d), _) if date(d).is_some() => {
-                until = Some(day(date(d).unwrap()));
+                until = Some(day(date(d).unwrap())?);
                 2
             }
             ("on", Some(d), _) if date(d).is_some() => {
                 let d = date(d).unwrap();
-                since = Some(day(d));
-                until = Some(day(d + Duration::days(1)));
+                since = Some(day(d)?);
+                until = Some(day(d.succ_opt().context("date is out of range")?)?);
                 2
             }
             _ => 0,
@@ -384,7 +404,7 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
     if let Some(n) = newest {
         (q.sort, q.limit) = (crate::config::Sort::Date, n);
     }
-    q
+    Ok(q)
 }
 
 /// The calendar day before `ts` (DST-safe, unlike `ts - 86_400`).
@@ -417,8 +437,10 @@ pub fn explain(a: &Query, date_fmt: &str) -> String {
     }
     let every = every.join(" ");
     let order = if a.sort == crate::config::Sort::Date { format!("newest {}", a.limit) } else { String::new() };
+    let mailbox = a.mailbox.as_deref().filter(|s| !s.trim().is_empty())
+        .map(|name| format!(r#"mailbox:"{name}""#)).unwrap_or_default();
     let parts: Vec<&str> =
-        [a.fts.as_deref().unwrap_or(""), &when, &every, &order].into_iter().filter(|s| !s.is_empty()).collect();
+        [a.fts.as_deref().unwrap_or(""), &mailbox, &when, &every, &order].into_iter().filter(|s| !s.is_empty()).collect();
     if parts.is_empty() { "(nothing to search)".into() } else { parts.join(" · ") }
 }
 
@@ -433,7 +455,16 @@ mod tests {
         Local.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap().timestamp()
     }
     fn p(s: &str) -> Query {
-        parse(s, now(), Query::new(&crate::config::SearchCfg::default()))
+        parse(s, now(), Query::new(&crate::config::SearchCfg::default())).unwrap()
+    }
+
+    #[test]
+    fn explicit_mailbox_scope() {
+        let a = p(r#"Show last email to Dana Lee in mailbox "[Gmail]/Sent Mail""#);
+        assert_eq!(a.fts.as_deref(), Some(r#"to:"Dana Lee""#));
+        assert_eq!(a.mailbox.as_deref(), Some("[Gmail]/Sent Mail"));
+        assert_eq!(explain(&a, "%Y-%m-%d"), r#"to:"Dana Lee" · mailbox:"[Gmail]/Sent Mail" · newest 1"#);
+        assert_eq!(p("in mailbox INBOX").mailbox.as_deref(), Some("INBOX"));
     }
 
     #[test]
@@ -481,6 +512,15 @@ mod tests {
         assert_eq!(r("before 2026-02-01"), (None, Some(ts(2026, 2, 1))));
         assert_eq!(r("on 2026-03-03"), (Some(ts(2026, 3, 3)), Some(ts(2026, 3, 4))));
         assert_eq!(r("invoice"), (None, None));
+    }
+
+    #[test]
+    fn oversized_relative_dates_return_errors() {
+        for prompt in ["last 999999999 months", "last 9223372036854775807 hours", "999999999 weeks ago"] {
+            let base = Query::new(&crate::config::SearchCfg::default());
+            let err = parse(prompt, now(), base).unwrap_err();
+            assert_eq!(err.to_string(), "relative date is out of range");
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use config::{Color, Config, Field, Sort};
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Fast full-text and regex search over Apple Mail, kept in sync with the Mail store.
@@ -54,6 +54,9 @@ enum Cmd {
         /// Only mail on/after YYYY-MM-DD, or the last N days ("30d")
         #[arg(short, long)]
         since: Option<String>,
+        /// Only this mailbox, using its exact name as shown in results
+        #[arg(long)]
+        mailbox: Option<String>,
         #[arg(short, long)]
         limit: Option<usize>,
         #[arg(long, value_enum)]
@@ -73,8 +76,36 @@ enum Cmd {
     Show { key: String },
     /// Open a message in Mail.app: N from the last search, or a Message-ID
     Open { key: String },
-    /// MCP server on stdio
-    Mcp,
+    /// MCP server over stdio or local Streamable HTTP
+    #[command(after_long_help = r#"Client setup
+
+  Stdio (default)
+    Let the client start MailSearch. Set its command to the absolute path
+    of the mailsearch binary and its args to ["mcp", "--transport", "stdio"].
+
+    claude mcp add --transport stdio mailsearch -- ~/.cargo/bin/mailsearch mcp --transport stdio
+
+  Streamable HTTP
+    Start the server and leave it running.
+
+    mailsearch mcp --transport http
+
+    Set the client transport to Streamable HTTP and its URL to
+    http://127.0.0.1:8787/mcp. Use the URL printed at startup if you change
+    the port. The listener is local to this Mac and uses no authentication.
+
+    claude mcp add --transport http mailsearch http://127.0.0.1:8787/mcp
+
+  Run mailsearch index first if you do not have an index yet.
+  To use a custom configuration, pass --config PATH to the server command."#)]
+    Mcp {
+        /// Connect via a client-launched process or an HTTP listener
+        #[arg(long, value_enum, default_value = "stdio")]
+        transport: mcp::Transport,
+        /// Listen port for HTTP on 127.0.0.1
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+    },
     /// Interactive search (default when run with no command in a terminal)
     Tui,
     /// Write or print the YAML config
@@ -127,10 +158,9 @@ fn run() -> Result<ExitCode> {
             Cli::command().print_help()?;
         }
         Some(Cmd::Tui) => tui::run(&cfg)?,
-        Some(Cmd::Mcp) => mcp::run(cfg)?,
+        Some(Cmd::Mcp { transport, port }) => mcp::run(cfg, transport, port)?,
         Some(Cmd::Index { rebuild }) => {
-            let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, rebuild)?;
-            let st = sync::reconcile(&mut conn, &cfg, std::io::stderr().is_terminal())?;
+            let st = sync::index(&cfg, rebuild, std::io::stderr().is_terminal())?;
             if out.json {
                 println!("{}", serde_json::to_string(&st)?);
             } else {
@@ -144,22 +174,16 @@ fn run() -> Result<ExitCode> {
             let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false)?;
             sync::watch(&mut conn, &cfg)?;
         }
-        Some(Cmd::Search { query, regex, field, since, limit, sort }) => {
-            let mut q = db::Query { fts: query, regex, ..db::Query::new(&cfg.search) };
+        Some(Cmd::Search { query, regex, field, since, mailbox, limit, sort }) => {
+            let mut q = db::Query { fts: query, regex, mailbox, ..db::Query::new(&cfg.search) };
             q.since = since.as_deref().map(db::parse_since).transpose()?;
             q.field = field.unwrap_or(q.field);
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
-            let conn = db::open_ro(&cfg.db_path())?;
-            let hits = db::search(&conn, &q)?;
-            save_last(&hits);
-            out.hits(&hits)?;
-            if hits.is_empty() {
-                return Ok(ExitCode::from(1));
-            }
+            return run_search(&cfg.db_path(), &out, &q);
         }
         Some(Cmd::Ask { prompt, limit, sort }) => {
-            let mut q = ask::parse(&prompt.join(" "), chrono::Local::now(), db::Query::new(&cfg.search));
+            let mut q = ask::parse(&prompt.join(" "), chrono::Local::now(), db::Query::new(&cfg.search))?;
             // stderr, so --json stdout stays one hit per line.
             eprintln!("query: {}", ask::explain(&q, "%Y-%m-%d"));
             if q.is_empty() {
@@ -167,17 +191,12 @@ fn run() -> Result<ExitCode> {
             }
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
-            let conn = db::open_ro(&cfg.db_path())?;
-            let hits = db::search(&conn, &q)?;
-            save_last(&hits);
-            out.hits(&hits)?;
-            if hits.is_empty() {
-                return Ok(ExitCode::from(1));
-            }
+            return run_search(&cfg.db_path(), &out, &q);
         }
         Some(Cmd::Show { key }) => {
-            let conn = db::open_ro(&cfg.db_path())?;
-            let m = lookup(&conn, &key)?;
+            let db_path = cfg.db_path();
+            let conn = db::open_ro(&db_path)?;
+            let m = lookup(&conn, &db_path, &last_path(), &key)?;
             if out.json {
                 println!("{}", serde_json::to_string(&m)?);
             } else {
@@ -188,8 +207,9 @@ fn run() -> Result<ExitCode> {
             }
         }
         Some(Cmd::Open { key }) => {
-            let conn = db::open_ro(&cfg.db_path())?;
-            open_in_mail(&lookup(&conn, &key)?)?;
+            let db_path = cfg.db_path();
+            let conn = db::open_ro(&db_path)?;
+            open_in_mail(&lookup(&conn, &db_path, &last_path(), &key)?)?;
         }
         Some(Cmd::Config(ConfigCmd::Init { force })) => {
             if cfg_path.exists() && !force {
@@ -208,29 +228,58 @@ fn run() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_search(db_path: &Path, out: &Out, q: &db::Query) -> Result<ExitCode> {
+    let conn = db::open_ro(db_path)?;
+    let hits = db::search(&conn, q)?;
+    let _ = save_last(&last_path(), db_path, &hits);
+    out.hits(&hits)?;
+    Ok(if hits.is_empty() { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
 fn last_path() -> PathBuf {
     config::expand("~/Library/Caches/mailsearch/last.json")
 }
 
-/// Remember result ids so `show N` / `open N` work. Best effort.
-fn save_last(hits: &[db::Hit]) {
-    let p = last_path();
-    let ids: Vec<i64> = hits.iter().map(|h| h.id).collect();
-    let _ = std::fs::create_dir_all(p.parent().unwrap());
-    let _ = std::fs::write(p, serde_json::to_string(&ids).unwrap_or_default());
+#[derive(serde::Serialize, serde::Deserialize)]
+struct LastSearch {
+    index: PathBuf,
+    hits: Vec<CachedHit>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedHit {
+    id: i64,
+    msgid: String,
+    path: String,
+}
+
+/// Remember which index and messages `show N` / `open N` refer to. Best effort.
+fn save_last(cache: &Path, db_path: &Path, hits: &[db::Hit]) -> Result<()> {
+    let last = LastSearch {
+        index: db_path.canonicalize()?,
+        hits: hits.iter().map(|h| CachedHit { id: h.id, msgid: h.msgid.clone(), path: h.path.clone() }).collect(),
+    };
+    let dir = cache.parent().context("result cache needs a parent directory")?;
+    std::fs::create_dir_all(dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer(&mut file, &last)?;
+    file.persist(cache)?;
+    Ok(())
 }
 
 /// Number = position in the last search; otherwise a Message-ID.
-fn lookup(conn: &rusqlite::Connection, key: &str) -> Result<db::Message> {
+fn lookup(conn: &rusqlite::Connection, db_path: &Path, cache: &Path, key: &str) -> Result<db::Message> {
     if let Ok(n) = key.parse::<usize>() {
-        let ids: Vec<i64> = std::fs::read_to_string(last_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        if n >= 1 && n <= ids.len() {
-            return db::get_message_by_id(conn, ids[n - 1])?.context("message no longer indexed");
-        }
-        bail!("no result #{n} in the last search (or pass a Message-ID)");
+        let no_result = || format!("no result #{n} in the last search (run a fresh search or pass a Message-ID)");
+        let last: LastSearch = std::fs::File::open(cache).ok()
+            .and_then(|file| serde_json::from_reader(file).ok())
+            .with_context(no_result)?;
+        let hit = n.checked_sub(1).and_then(|i| last.hits.get(i)).with_context(no_result)?;
+        let stale = "last search result is stale or belongs to a different index (run a fresh search)";
+        anyhow::ensure!(last.index == db_path.canonicalize()?, "{stale}");
+        return db::get_message_by_id(conn, hit.id)?
+            .filter(|message| message.msgid == hit.msgid && message.path == hit.path)
+            .context(stale);
     }
     db::get_message(conn, key)?.with_context(|| format!("no message {key:?}"))
 }
@@ -310,6 +359,38 @@ pub fn fmt_date(ts: i64, f: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_results_require_the_original_index_and_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("index.db");
+        let other_index = dir.path().join("other.db");
+        let cache = dir.path().join("cache/last.json");
+        let tokenizer = Config::default().index.tokenizer;
+        let conn = db::open_rw(&index, &tokenizer, false).unwrap();
+        let other = db::open_rw(&other_index, &tokenizer, false).unwrap();
+        let message = emlx::Parsed { msgid: "original@example.com".into(), subject: "invoice".into(), ..Default::default() };
+        for c in [&conn, &other] {
+            db::upsert(c, "/mail/1.emlx", 1, 1, "INBOX", Some(&message)).unwrap();
+        }
+
+        let query = db::Query { fts: Some("invoice".into()), ..db::Query::new(&Config::default().search) };
+        let hits = db::search(&conn, &query).unwrap();
+        save_last(&cache, &index, &hits).unwrap();
+        assert_eq!(lookup(&conn, &index, &cache, "1").unwrap().msgid, message.msgid);
+        assert!(lookup(&other, &other_index, &cache, "1").is_err());
+        assert_eq!(lookup(&other, &other_index, &cache, "<original@example.com>").unwrap().msgid, message.msgid);
+
+        let rebuilt = db::open_rw(&index, &tokenizer, true).unwrap();
+        db::upsert(&rebuilt, "/mail/2.emlx", 1, 1, "INBOX", Some(&message)).unwrap();
+        assert!(db::get_message_by_id(&rebuilt, hits[0].id).unwrap().is_some());
+        assert!(lookup(&rebuilt, &index, &cache, "1").is_err());
+
+        std::fs::write(&cache, "[1]").unwrap();
+        assert!(lookup(&conn, &index, &cache, "1").is_err());
+    }
+
     #[test]
     fn open_url() {
         let mut m = crate::db::Message {
