@@ -212,7 +212,7 @@ Last updated: 2026-11-29</p>
   <tr><td><code>mail_root</code></td><td>path or null</td><td><code>null</code></td><td>Mail store folder. Null means the newest <code>~/Library/Mail/V*</code>.</td></tr>
   <tr><td><code>db_path</code></td><td>path</td><td><code>~/Library/Application Support/mailsearch/index.db</code></td><td>Index database file.</td></tr>
   <tr><td><code>include_mailboxes</code></td><td>list of globs</td><td><code>[]</code></td><td>Index only mailboxes that match. Empty means all.</td></tr>
-  <tr><td><code>exclude_mailboxes</code></td><td>list of globs</td><td><code>["*Junk*", "*Trash*", "*Spam*", "*Deleted Items*"]</code></td><td>Do not index mailboxes that match.</td></tr>
+  <tr><td><code>exclude_mailboxes</code></td><td>list of globs</td><td><code>["*Junk*", "*Spam*"]</code></td><td>Do not index mailboxes that match. Trash and Deleted Items are indexed by default. To index Junk and Spam, set <code>[]</code>.</td></tr>
   <tr><td><code>index.threads</code></td><td>integer</td><td><code>0</code></td><td>Parser threads. 0 means all cores.</td></tr>
   <tr><td><code>index.batch_size</code></td><td>integer</td><td><code>500</code></td><td>Messages per write transaction.</td></tr>
   <tr><td><code>index.max_body_bytes</code></td><td>integer, bytes</td><td><code>1048576</code></td><td>Body text kept per message.</td></tr>
@@ -325,7 +325,8 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
   <tr><td><code>failed</code> count above 0 in the sync line</td><td>Files with no mail headers, for example Exchange calendar items. Each is logged as <code>skip PATH: reason</code>.</td><td>No action. These files are not mail.</td></tr>
   <tr><td>Results take about 0.5 s to show after the first letter</td><td>The automatic prefix (<code>a*</code>) matches almost all messages, and ranking takes time. Typing is not blocked: searches run on a separate thread, and a new key stops the old search.</td><td>Continue to type. Longer prefixes take less than 0.1 s.</td></tr>
   <tr><td>A message is in Mail but not in results</td><td>It is in an excluded mailbox, or <code>watch</code> is not running.</td><td>Examine <code>exclude_mailboxes</code>. Run <code>mailsearch index</code>.</td></tr>
-  <tr><td>Results show messages that were deleted</td><td>No sync ran after the delete.</td><td>Run <code>mailsearch index</code>, or start the launchd service.</td></tr>
+  <tr><td>Results show messages that were deleted</td><td>Trash and Deleted Items are indexed by default. The mailbox column shows <code>Trash</code> or <code>Deleted Items</code>.</td><td>To hide them, add <code>"*Trash*"</code> and <code>"*Deleted Items*"</code> to <code>exclude_mailboxes</code>, then run <code>mailsearch index</code>.</td></tr>
+  <tr><td>A permanently deleted message still shows</td><td>No sync ran after the delete.</td><td>Run <code>mailsearch index</code>, or start the launchd service.</td></tr>
 </table>
 
 <h2 id="limitations">10. Limitations and next steps</h2>

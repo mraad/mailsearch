@@ -90,7 +90,7 @@ Searches open the database read-only, so they never block the watcher.
 `~/.config/mailsearch/config.yaml` (or `--config PATH`, or `$MAILSEARCH_CONFIG`). All keys are optional. CLI flags override the file. Unknown keys are an error. See [config.example.yaml](config.example.yaml) for every key and its default.
 
 - `mailsearch config show` prints the effective config.
-- Default excludes: `*Junk*`, `*Trash*`, `*Spam*`, `*Deleted Items*`. Changing include/exclude takes effect on the next sync (rows are added or removed).
+- Default excludes: `*Junk*`, `*Spam*`. Trash and Deleted Items are indexed, so deleted mail stays searchable (results show the mailbox). To index Junk/Spam too, set `exclude_mailboxes: []`. Changing include/exclude takes effect on the next sync (rows are added or removed).
 - Changing `index.tokenizer` needs `mailsearch index --rebuild`.
 
 ## Limits (v1)

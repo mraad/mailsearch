@@ -8,8 +8,11 @@ db_path: ~/Library/Application Support/mailsearch/index.db
 
 # Globs on the mailbox name as shown in results (e.g. "INBOX", "[Gmail]/All Mail").
 # Empty include = all mailboxes. Changes apply on the next index/watch reconcile.
+# Trash / Deleted Items are indexed, so deleted mail stays searchable.
+# To also index Junk / Spam, remove them here (exclude_mailboxes: []).
+# To stop indexing deleted mail, add "*Trash*" and "*Deleted Items*".
 include_mailboxes: []
-exclude_mailboxes: ["*Junk*", "*Trash*", "*Spam*", "*Deleted Items*"]
+exclude_mailboxes: ["*Junk*", "*Spam*"]
 
 index:
   threads: 0                   # parser threads; 0 = all cores

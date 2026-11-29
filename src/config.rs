@@ -120,7 +120,8 @@ impl Default for Config {
             mail_root: None,
             db_path: "~/Library/Application Support/mailsearch/index.db".into(),
             include_mailboxes: vec![],
-            exclude_mailboxes: vec!["*Junk*".into(), "*Trash*".into(), "*Spam*".into(), "*Deleted Items*".into()],
+            // Trash / Deleted Items are indexed so deleted mail stays findable; Junk / Spam are opt-in.
+            exclude_mailboxes: vec!["*Junk*".into(), "*Spam*".into()],
             index: IndexCfg::default(),
             watch: WatchCfg::default(),
             search: SearchCfg::default(),
@@ -324,6 +325,10 @@ mod tests {
         assert!(f.allows("INBOX"));
         assert!(!f.allows("Junk"));
         assert!(!f.allows("[Gmail]/Spam"));
+        assert!(f.allows("Trash") && f.allows("Deleted Items") && f.allows("[Gmail]/Trash"));
+        // Opting in to Junk / Spam: an empty exclude list indexes everything.
+        let f = Config::parse("exclude_mailboxes: []").unwrap().mailbox_filter().unwrap();
+        assert!(f.allows("Junk") && f.allows("[Gmail]/Spam"));
         let c = Config::parse("include_mailboxes: [\"INBOX*\"]\nexclude_mailboxes: []").unwrap();
         let f = c.mailbox_filter().unwrap();
         assert!(f.allows("INBOX"));
