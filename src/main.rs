@@ -1,3 +1,4 @@
+mod ask;
 mod config;
 mod db;
 mod emlx;
@@ -50,6 +51,16 @@ enum Cmd {
         /// Only mail on/after YYYY-MM-DD, or the last N days ("30d")
         #[arg(short, long)]
         since: Option<String>,
+        #[arg(short, long)]
+        limit: Option<usize>,
+        #[arg(long, value_enum)]
+        sort: Option<Sort>,
+    },
+    /// Search with a plain-English request: "from alice about the invoice 3 days ago"
+    Ask {
+        /// The request (quote it, or pass it as several words)
+        #[arg(required = true, num_args = 1..)]
+        prompt: Vec<String>,
         #[arg(short, long)]
         limit: Option<usize>,
         #[arg(long, value_enum)]
@@ -134,6 +145,24 @@ fn run() -> Result<ExitCode> {
             let mut q = db::Query { fts: query, regex, ..db::Query::new(&cfg.search) };
             q.since = since.as_deref().map(db::parse_since).transpose()?;
             q.field = field.unwrap_or(q.field);
+            q.limit = limit.unwrap_or(q.limit);
+            q.sort = sort.unwrap_or(q.sort);
+            let conn = db::open_ro(&cfg.db_path())?;
+            let hits = db::search(&conn, &q)?;
+            save_last(&hits);
+            out.hits(&hits)?;
+            if hits.is_empty() {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        Some(Cmd::Ask { prompt, limit, sort }) => {
+            let a = ask::parse(&prompt.join(" "), chrono::Local::now());
+            // stderr, so --json stdout stays one hit per line.
+            eprintln!("query: {}", ask::explain(&a, "%Y-%m-%d"));
+            if a.fts.is_none() && a.since.is_none() && a.until.is_none() {
+                bail!("no search words or dates found in the request");
+            }
+            let mut q = db::Query { fts: a.fts, since: a.since, until: a.until, ..db::Query::new(&cfg.search) };
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
             let conn = db::open_ro(&cfg.db_path())?;

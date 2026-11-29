@@ -35,11 +35,34 @@ mailsearch search 'subject:invoice NOT paid'      # AND / OR / NOT, (parens)
 mailsearch search --regex 'invoice\s+#?\d{5,}'    # regex, case-insensitive
 mailsearch search --regex '(?-i)ACME' --field subject
 mailsearch search invoice --regex '\$\d+' --since 90d --sort date --limit 20
+mailsearch ask "from Alice Smith about the invoice 3 days ago"   # plain English, see below
 mailsearch show 1     # full text of result 1 of the last search
 mailsearch open 1     # open result 1 in Mail.app
 ```
 
 Columns for `col:term`: `from`, `to`, `cc`, `subject`, `body`. Accents are folded (`cafe` matches `café`). Copies of one message in several mailboxes (Gmail labels) show once.
+
+## Plain-English requests (`ask`)
+
+`ask` turns a sentence into a search with fixed rules (no AI model, instant, deterministic). It prints the parsed query first, so you can see what it searched.
+
+```sh
+$ ms ask "emails from acme about the invoice in the last 6 months"
+query: from:acme invoice · since 2026-06-02
+```
+
+| Words | Become |
+| --- | --- |
+| `from X`, `by X`, `to X` | `from:X` / `to:X`. X is one word or address, plus following Capitalised words (`from Alice Smith`). |
+| `"a phrase"` | exact phrase |
+| `or`, `not` / `without` | `OR`, `NOT` |
+| `today`, `yesterday`, `3 days ago`, `2 weeks ago` | that day / that 7-day span |
+| `last 10 days`, `past week`, `last month` | since then |
+| `this week` (since Monday), `this month` | since then |
+| `since / after / before / on YYYY-MM-DD` | date bounds |
+| filler (`the`, `email`, `about`, `find`, `anything`, ...) | ignored |
+
+Everything else is a keyword. Not understood: month names, weekdays.
 
 ## TUI
 

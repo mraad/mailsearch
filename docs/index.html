@@ -253,6 +253,25 @@ mailsearch search invoice --regex '\$\d+' --since 90d --sort date --limit 20</co
      [[Gmail]/Important] …Invoice #100234 from Acme Supply Thank you for your order …</code></pre>
 <p>On a terminal, matches show in bold yellow.</p>
 
+<h3 id="usage-ask">Plain-English requests</h3>
+<p><code>ask</code> changes a sentence into a search. It uses fixed rules, not an AI model. The result is the same each time, and there is no delay.</p>
+<pre><code>$ ms ask "emails from acme about the invoice in the last 6 months"
+query: from:acme invoice · since 2026-06-02
+  1  2026-07-29 12:36  Acme &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply</code></pre>
+<p>The first line shows the parsed query. Examine it. If it is wrong, use <code>search</code> with the query you want.</p>
+<table>
+  <tr><th>Words in the request</th><th>Result</th></tr>
+  <tr><td><code>from X</code>, <code>by X</code>, <code>to X</code></td><td><code>from:X</code> or <code>to:X</code>. X is one word or address. Capitalised words after it are added (<code>from Alice Smith</code>).</td></tr>
+  <tr><td><code>"a phrase"</code></td><td>Exact phrase</td></tr>
+  <tr><td><code>or</code>, <code>not</code>, <code>without</code></td><td><code>OR</code>, <code>NOT</code></td></tr>
+  <tr><td><code>today</code>, <code>yesterday</code>, <code>3 days ago</code>, <code>2 weeks ago</code></td><td>That calendar day, or that 7-day span</td></tr>
+  <tr><td><code>last 10 days</code>, <code>past week</code>, <code>last month</code></td><td>From that date until now. A month is 30 days.</td></tr>
+  <tr><td><code>this week</code>, <code>this month</code></td><td>From Monday, or from the first day of the month</td></tr>
+  <tr><td><code>since</code>, <code>after</code>, <code>before</code>, <code>on</code> + <code>YYYY-MM-DD</code></td><td>Date limits</td></tr>
+  <tr><td>Filler words (<code>the</code>, <code>email</code>, <code>about</code>, <code>find</code>, <code>anything</code>)</td><td>Ignored</td></tr>
+</table>
+<p>All other words are keywords. Month names and weekdays are not understood. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
+
 <h3 id="usage-show">Show and open a message</h3>
 <p>Each search saves its result ids to <code>~/Library/Caches/mailsearch/last.json</code>. A number argument refers to that list.</p>
 <pre><code>mailsearch show 1                       # full headers and body of result 1
@@ -382,6 +401,7 @@ uv run --python 3.12 --with "coremltools&gt;=8.3" --with "torch==2.7.0" --with "
   <tr><td><code>mailsearch index [--rebuild]</code></td><td>Sync the index with the Mail store. <code>--rebuild</code> deletes and makes the index again.</td></tr>
   <tr><td><code>mailsearch watch</code></td><td>Sync, then sync again after each burst of file changes. Runs until stopped.</td></tr>
   <tr><td><code>mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [-l N] [--sort rank|date]</code></td><td>Search. Give QUERY, <code>-r</code>, or both. <code>SINCE</code> is <code>YYYY-MM-DD</code> or <code>Nd</code>.</td></tr>
+  <tr><td><code>mailsearch ask WORDS... [-l N] [--sort rank|date]</code></td><td>Search with a plain-English request. Prints the parsed query on stderr.</td></tr>
   <tr><td><code>mailsearch show KEY</code></td><td>Print headers and body. KEY is a result number or a Message-ID.</td></tr>
   <tr><td><code>mailsearch open KEY</code></td><td>Open the message in Mail.app.</td></tr>
   <tr><td><code>mailsearch tui</code></td><td>Interactive search.</td></tr>

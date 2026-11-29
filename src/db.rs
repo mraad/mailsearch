@@ -124,6 +124,8 @@ pub struct Query {
     pub regex: Option<String>,
     pub field: Field,
     pub since: Option<i64>,
+    /// Exclusive upper bound on date (unix seconds).
+    pub until: Option<i64>,
     pub limit: usize,
     pub sort: Sort,
 }
@@ -131,7 +133,7 @@ pub struct Query {
 impl Query {
     /// Empty query with field/limit/sort defaults from config; callers set what they were given.
     pub fn new(cfg: &SearchCfg) -> Self {
-        Self { fts: None, regex: None, field: cfg.default_field, since: None, limit: cfg.limit, sort: cfg.sort }
+        Self { fts: None, regex: None, field: cfg.default_field, since: None, until: None, limit: cfg.limit, sort: cfg.sort }
     }
 }
 
@@ -283,7 +285,8 @@ fn regex_snippet(re: Option<&Regex>, text: &str, width: usize) -> String {
 pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     let fts = q.fts.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_fts);
     let regex = q.regex.as_deref().filter(|s| !s.is_empty());
-    if fts.is_none() && regex.is_none() {
+    // A date range alone is a valid query ("everything from yesterday"), newest first.
+    if fts.is_none() && regex.is_none() && q.since.is_none() && q.until.is_none() {
         bail!("empty query");
     }
     let re = regex.map(build_regex).transpose()?;
@@ -302,6 +305,10 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     if let Some(s) = q.since {
         sql += " AND date >= ?";
         args.push(s.into());
+    }
+    if let Some(u) = q.until {
+        sql += " AND date < ?";
+        args.push(u.into());
     }
     sql += match (q.sort, fts.is_some()) {
         (Sort::Rank, true) => " ORDER BY rank, date DESC",
@@ -463,6 +470,14 @@ mod tests {
         let mut x = q(None, Some("."));
         assert_eq!(search(&c, &x).unwrap()[0].msgid, "b@x", "newest first");
         x.since = Some(150);
+        assert_eq!(search(&c, &x).unwrap().len(), 1);
+        let mut dates_only = q(None, None);
+        dates_only.since = Some(150);
+        assert_eq!(search(&c, &dates_only).unwrap().len(), 1, "date range alone is a query");
+        assert!(search(&c, &q(None, None)).is_err());
+        x.since = None;
+        x.until = Some(150);
+        assert_eq!(search(&c, &x).unwrap()[0].msgid, "a@x", "until is exclusive upper bound");
         assert_eq!(search(&c, &x).unwrap().len(), 1);
     }
 
