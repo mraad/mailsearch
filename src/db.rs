@@ -126,6 +126,10 @@ pub struct Query {
     pub since: Option<i64>,
     /// Exclusive upper bound on date (unix seconds).
     pub until: Option<i64>,
+    /// Local day of week, 0 = Sunday .. 6 = Saturday.
+    pub weekday: Option<u8>,
+    /// Local hours [start, end); end may be 24.
+    pub hours: Option<(u8, u8)>,
     pub limit: usize,
     pub sort: Sort,
 }
@@ -133,7 +137,7 @@ pub struct Query {
 impl Query {
     /// Empty query with field/limit/sort defaults from config; callers set what they were given.
     pub fn new(cfg: &SearchCfg) -> Self {
-        Self { fts: None, regex: None, field: cfg.default_field, since: None, until: None, limit: cfg.limit, sort: cfg.sort }
+        Self { fts: None, regex: None, field: cfg.default_field, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
     }
 }
 
@@ -285,8 +289,9 @@ fn regex_snippet(re: Option<&Regex>, text: &str, width: usize) -> String {
 pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     let fts = q.fts.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_fts);
     let regex = q.regex.as_deref().filter(|s| !s.is_empty());
-    // A date range alone is a valid query ("everything from yesterday"), newest first.
-    if fts.is_none() && regex.is_none() && q.since.is_none() && q.until.is_none() {
+    // Date or time filters alone are a valid query ("everything from yesterday"), newest first.
+    let time_only = q.since.is_some() || q.until.is_some() || q.weekday.is_some() || q.hours.is_some();
+    if fts.is_none() && regex.is_none() && !time_only {
         bail!("empty query");
     }
     let re = regex.map(build_regex).transpose()?;
@@ -309,6 +314,16 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     if let Some(u) = q.until {
         sql += " AND date < ?";
         args.push(u.into());
+    }
+    // Recurring filters on local time; date 0 means "no Date header", so it never matches.
+    if let Some(w) = q.weekday {
+        sql += " AND date > 0 AND CAST(strftime('%w', date, 'unixepoch', 'localtime') AS INTEGER) = ?";
+        args.push(i64::from(w).into());
+    }
+    if let Some((a, b)) = q.hours {
+        sql += " AND date > 0 AND CAST(strftime('%H', date, 'unixepoch', 'localtime') AS INTEGER) BETWEEN ? AND ?";
+        args.push(i64::from(a).into());
+        args.push((i64::from(b) - 1).into());
     }
     sql += match (q.sort, fts.is_some()) {
         (Sort::Rank, true) => " ORDER BY rank, date DESC",
@@ -479,6 +494,25 @@ mod tests {
         x.until = Some(150);
         assert_eq!(search(&c, &x).unwrap()[0].msgid, "a@x", "until is exclusive upper bound");
         assert_eq!(search(&c, &x).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn weekday_and_hour_filters() {
+        use chrono::TimeZone;
+        let d = tempfile::tempdir().unwrap();
+        let c = open_rw(&d.path().join("i.db"), "unicode61 remove_diacritics 2", false).unwrap();
+        let at = |day: u32, h: u32| chrono::Local.with_ymd_and_hms(2026, 11, day, h, 15, 0).unwrap().timestamp();
+        // 2026-11-23 is a Monday.
+        for (i, ts) in [at(23, 22), at(23, 10), at(24, 22), at(16, 22)].iter().enumerate() {
+            upsert(&c, &format!("/{i}.emlx"), 1, 1, "INBOX", Some(&p(&format!("{i}@x"), "a", "s", "b", *ts))).unwrap();
+        }
+        let mut x = q(None, None);
+        x.weekday = Some(1);
+        x.hours = Some((22, 23));
+        let ids: Vec<String> = search(&c, &x).unwrap().into_iter().map(|h| h.msgid).collect();
+        assert_eq!(ids, ["0@x", "3@x"], "Mondays 22:xx only, newest first");
+        x.weekday = None;
+        assert_eq!(search(&c, &x).unwrap().len(), 3, "hours alone");
     }
 
     #[test]

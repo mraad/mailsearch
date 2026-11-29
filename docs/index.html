@@ -264,13 +264,18 @@ query: from:acme invoice · since 2026-06-02
   <tr><td><code>from X</code>, <code>by X</code>, <code>to X</code></td><td><code>from:X</code> or <code>to:X</code>. X is one word or address. Capitalised words after it are added (<code>from Alice Smith</code>).</td></tr>
   <tr><td><code>"a phrase"</code></td><td>Exact phrase</td></tr>
   <tr><td><code>or</code>, <code>not</code>, <code>without</code></td><td><code>OR</code>, <code>NOT</code></td></tr>
+  <tr><td><code>last hour</code>, <code>past 30 minutes</code>, <code>2 hours ago</code>, <code>an hour ago</code></td><td>From that moment until now. The parsed query shows the time, for example <code>since 2026-11-29 05:27</code>.</td></tr>
   <tr><td><code>today</code>, <code>yesterday</code>, <code>3 days ago</code>, <code>2 weeks ago</code></td><td>That calendar day, or that 7-day span</td></tr>
   <tr><td><code>last 10 days</code>, <code>past week</code>, <code>last month</code></td><td>From that date until now. A month is 30 days.</td></tr>
   <tr><td><code>this week</code>, <code>this month</code></td><td>From Monday, or from the first day of the month</td></tr>
   <tr><td><code>since</code>, <code>after</code>, <code>before</code>, <code>on</code> + <code>YYYY-MM-DD</code></td><td>Date limits</td></tr>
+  <tr><td><code>Monday</code>, <code>every Monday</code>, <code>on Mondays</code></td><td>That weekday, every week</td></tr>
+  <tr><td><code>at 10 pm</code>, <code>10pm</code>, <code>at 22:00</code>, <code>at noon</code></td><td>The whole hour (22:00 to 22:59), every day. A plain number after <code>at</code> is a 24-hour time.</td></tr>
+  <tr><td><code>between 9 and 11 pm</code>, <code>between 9 am and 5 pm</code></td><td>That span of hours</td></tr>
+  <tr><td><code>mornings</code>, <code>afternoons</code>, <code>evenings</code>, <code>this morning</code></td><td>05:00 to 11:59, 12:00 to 16:59, 17:00 to 21:59</td></tr>
   <tr><td>Filler words (<code>the</code>, <code>email</code>, <code>about</code>, <code>find</code>, <code>anything</code>)</td><td>Ignored</td></tr>
 </table>
-<p>All other words are keywords. Month names and weekdays are not understood. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
+<p>All other words are keywords. Month names are not understood. Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match <code>at 10 pm</code>. Example: <code>ms ask "every Monday at 10 pm"</code> shows <code>query: Mondays 22:00–22:59</code>. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
 
 <h3 id="usage-show">Show and open a message</h3>
 <p>Each search saves its result ids to <code>~/Library/Caches/mailsearch/last.json</code>. A number argument refers to that list.</p>

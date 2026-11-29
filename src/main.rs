@@ -159,10 +159,12 @@ fn run() -> Result<ExitCode> {
             let a = ask::parse(&prompt.join(" "), chrono::Local::now());
             // stderr, so --json stdout stays one hit per line.
             eprintln!("query: {}", ask::explain(&a, "%Y-%m-%d"));
-            if a.fts.is_none() && a.since.is_none() && a.until.is_none() {
+            if a.is_empty() {
                 bail!("no search words or dates found in the request");
             }
-            let mut q = db::Query { fts: a.fts, since: a.since, until: a.until, ..db::Query::new(&cfg.search) };
+            let mut q = db::Query::new(&cfg.search);
+            a.apply(&mut q);
+            q.fts = a.fts;
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
             let conn = db::open_ro(&cfg.db_path())?;

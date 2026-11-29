@@ -56,13 +56,18 @@ query: from:acme invoice · since 2026-06-02
 | `from X`, `by X`, `to X` | `from:X` / `to:X`. X is one word or address, plus following Capitalised words (`from Alice Smith`). |
 | `"a phrase"` | exact phrase |
 | `or`, `not` / `without` | `OR`, `NOT` |
+| `last hour`, `past 30 minutes`, `2 hours ago`, `an hour ago` | since that moment |
 | `today`, `yesterday`, `3 days ago`, `2 weeks ago` | that day / that 7-day span |
 | `last 10 days`, `past week`, `last month` | since then |
 | `this week` (since Monday), `this month` | since then |
 | `since / after / before / on YYYY-MM-DD` | date bounds |
+| `Monday`, `every Monday`, `on Mondays` | that weekday, every week |
+| `at 10 pm`, `10pm`, `at 22:00`, `at noon` | 22:00–22:59 (the whole hour), every day |
+| `between 9 and 11 pm`, `between 9 am and 5 pm` | that span of hours |
+| `mornings` (5–12), `afternoons` (12–17), `evenings` (17–22), `this morning` | that span of hours |
 | filler (`the`, `email`, `about`, `find`, `anything`, ...) | ignored |
 
-Everything else is a keyword. Not understood: month names, weekdays.
+Everything else is a keyword. Not understood: month names. Weekdays and hours use this Mac's time zone, so a message sent at 10 pm in another time zone does not match `at 10 pm`. Example: `ms ask "every Monday at 10 pm"` shows `query: Mondays 22:00–22:59`.
 
 ## TUI
 

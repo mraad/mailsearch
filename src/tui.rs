@@ -148,7 +148,7 @@ impl<'a> App<'a> {
             Mode::Ask => {
                 let a = crate::ask::parse(&q, chrono::Local::now());
                 let shown = crate::ask::explain(&a, "%Y-%m-%d");
-                if a.fts.is_none() && a.since.is_none() && a.until.is_none() {
+                if a.is_empty() {
                     self.pending = None;
                     self.hits.clear();
                     self.hl = None;
@@ -157,7 +157,7 @@ impl<'a> App<'a> {
                 }
                 text = a.fts.clone().unwrap_or_default();
                 query.fts = a.fts.as_deref().map(prefix_last);
-                (query.since, query.until) = (a.since, a.until);
+                a.apply(&mut query);
                 label = Some(shown);
             }
         }
