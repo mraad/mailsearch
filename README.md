@@ -50,6 +50,28 @@ There are three front ends. All three use the same search code.
 
 The short name `ms` works for every command if you make the alias in [Install](#4-install).
 
+### 1.1 Privacy and offline use
+
+mailsearch runs only on your Mac. It sends no data to the network.
+
+- mailsearch uses no AI model, local or remote. `ask` changes a request into a search with fixed rules. mailsearch shows the messages that match. It does not write answers.
+- The program contains no network client. The only network code is the optional MCP HTTP listener. It listens on `127.0.0.1` only.
+- The index stays in `~/Library/Application Support/mailsearch/`.
+- All commands work with no network connection: `index`, `watch`, `search`, `ask`, `show`, `tui`, and `mcp`.
+
+Verified on 2026-11-29 with the macOS sandbox. All network access was denied. `search`, `ask`, `show`, `index`, and the MCP server over stdio worked. The MCP server over HTTP worked with loopback access only. To do the test again:
+
+```sh
+sandbox-exec -p '(version 1)(allow default)(deny network*)' mailsearch search invoice
+```
+
+Limits:
+
+- **AI agents.** mailsearch stays local, but an agent can send the results to its own model. For example, Claude Code sends tool results to a model in the cloud. To keep mail on the Mac, use an agent with a local model.
+- **Install.** `cargo install` downloads crates from crates.io. For an air-gapped Mac, build the binary on a connected Mac and copy `~/.cargo/bin/mailsearch`.
+- **Open in Mail.** `open` gives the message to the Mail app. Mail can connect to your mail servers.
+- **Embedding spike.** `spikes/ane/coreml_spike.py` downloads a model from Hugging Face. It is a separate experiment, not part of the program.
+
 ## 2. How it works
 
 <img src="docs/images/architecture.svg" width="760" alt="Data flow diagram. The Mail store feeds sync.rs, which sends file paths to emlx.rs, which writes rows into the SQLite index. The CLI, TUI and MCP read the index. Open sends a message to Mail.app.">
@@ -683,7 +705,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 ## 15. Development
 
 ```sh
-cargo test                    # 56 unit tests
+cargo test                    # 61 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```
