@@ -139,6 +139,17 @@ impl Query {
     pub fn new(cfg: &SearchCfg) -> Self {
         Self { fts: None, regex: None, field: cfg.default_field, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
     }
+
+    /// No words, no regex and no date/time filter. Date or time filters alone are a valid query.
+    pub fn is_empty(&self) -> bool {
+        let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
+        blank(&self.fts)
+            && blank(&self.regex)
+            && self.since.is_none()
+            && self.until.is_none()
+            && self.weekday.is_none()
+            && self.hours.is_none()
+    }
 }
 
 /// `YYYY-MM-DD` (local midnight) or `<N>d` (last N days) to a unix timestamp.
@@ -289,9 +300,7 @@ fn regex_snippet(re: Option<&Regex>, text: &str, width: usize) -> String {
 pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     let fts = q.fts.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_fts);
     let regex = q.regex.as_deref().filter(|s| !s.is_empty());
-    // Date or time filters alone are a valid query ("everything from yesterday"), newest first.
-    let time_only = q.since.is_some() || q.until.is_some() || q.weekday.is_some() || q.hours.is_some();
-    if fts.is_none() && regex.is_none() && !time_only {
+    if q.is_empty() {
         bail!("empty query");
     }
     let re = regex.map(build_regex).transpose()?;

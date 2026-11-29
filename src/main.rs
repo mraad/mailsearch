@@ -156,15 +156,12 @@ fn run() -> Result<ExitCode> {
             }
         }
         Some(Cmd::Ask { prompt, limit, sort }) => {
-            let a = ask::parse(&prompt.join(" "), chrono::Local::now());
+            let mut q = ask::parse(&prompt.join(" "), chrono::Local::now(), db::Query::new(&cfg.search));
             // stderr, so --json stdout stays one hit per line.
-            eprintln!("query: {}", ask::explain(&a, "%Y-%m-%d"));
-            if a.is_empty() {
+            eprintln!("query: {}", ask::explain(&q, "%Y-%m-%d"));
+            if q.is_empty() {
                 bail!("no search words or dates found in the request");
             }
-            let mut q = db::Query::new(&cfg.search);
-            a.apply(&mut q);
-            q.fts = a.fts;
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
             let conn = db::open_ro(&cfg.db_path())?;

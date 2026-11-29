@@ -45,7 +45,3 @@ tui:
 mcp:
   enabled_tools: [search_mail, get_message, open_in_mail]
   max_limit: 200
-
-semantic:                      # phase 2, ignored in v1
-  enabled: false
-  model: bge-small-en-v1.5

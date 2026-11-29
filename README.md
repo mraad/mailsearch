@@ -4,14 +4,14 @@ Fast search for Apple Mail. Searches From, To, Cc, Subject, and body in all acco
 
 Mail.app search is unreliable. mailsearch reads the `.emlx` files directly and builds its own SQLite FTS5 index. It does not use Spotlight or Mail's `Envelope Index`.
 
-Measured on a 39k-message store (M-series Mac):
+Measured 2026-11-29 on a 67k-message store (Apple Silicon Mac):
 
 | Operation | Time |
 | --- | --- |
-| First index (39k messages) | 14 s |
-| Sync with no changes | 1.1 s |
+| First index (67k messages) | 25 s |
+| Sync with no changes | 1.0 s |
 | Word/phrase search | ~30 ms |
-| Regex over all text | ~230 ms |
+| Regex over all text | ~280 ms |
 | New/deleted mail visible (watch) | debounce + ~0.1 s |
 
 ## Install
@@ -136,4 +136,4 @@ cargo clippy --all-targets
 cargo build --release
 ```
 
-Layout: `src/emlx.rs` parse, `src/db.rs` schema + search, `src/sync.rs` reconcile + watch, `src/tui.rs`, `src/mcp.rs`, `src/config.rs`, `src/main.rs` CLI.
+Layout: `src/emlx.rs` parse, `src/db.rs` schema + search, `src/ask.rs` plain-English requests, `src/sync.rs` reconcile + watch, `src/tui.rs`, `src/mcp.rs`, `src/config.rs`, `src/main.rs` CLI.

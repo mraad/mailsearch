@@ -16,8 +16,8 @@
 
 ## Verified
 
-- [x] 37 unit tests, clippy clean
-- [x] Real store: ~39,000 messages indexed in 14 s; no-op sync 1.1 s
+- [x] 48 unit tests, clippy clean
+- [x] Real store (2026-11-29, Trash included): ~67,000 messages indexed in 24.8 s; no-op sync 1.0 s; index ~970 MiB
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store
 - [x] MCP: initialize, tools/list, tools/call (success + tool error), tool filter
@@ -30,7 +30,7 @@
 - [ ] Spike: load `sqlite-vec` into bundled `rusqlite`; confirm KNN on 67k x 384 floats < 50 ms
 - [ ] Pick model (`bge-small-en-v1.5` via `fastembed`); measure embed throughput on this Mac
 - [x] Neural Engine spike, option 1 (ort CoreML EP vs CPU): CoreML loses, 16.8 vs 22.7 docs/s; graph splits into 38 partitions, ANE idle. See spikes/ane/RESULTS.md
-- [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~40 s for 39k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128
+- [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~70 s for 67k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128
 - [ ] Rust: run the converted model via `objc2-core-ml` (CPU_AND_GPU for backfill); conversion stays offline (spikes/ane/coreml_spike.py)
 - [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
 - [ ] Choose seq 128 vs 256 by retrieval quality on ~20 known queries
@@ -45,7 +45,7 @@
 - [ ] Hook embedding into `index` / `watch` for new messages
 - [ ] `search --semantic`, then hybrid (reciprocal rank fusion of bm25 + vector rank)
 - [ ] Expose `semantic` in MCP `search_mail` and a TUI mode toggle
-- [ ] Wire `semantic.enabled` / `semantic.model` config keys (parsed, ignored in v1)
+- [ ] Add `semantic` config keys (model, enabled) when the feature lands; the v1 placeholder was removed
 - [ ] Tests: vector rows follow message deletes; hybrid ranking on fixtures
 - [ ] README: model download size, disk use, first-run time
 

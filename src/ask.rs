@@ -5,30 +5,8 @@
 //! in this Mac's local time zone.
 //! shortcut: dates are YYYY-MM-DD or relative phrases only (no month names); add when asked.
 
+use crate::db::Query;
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
-
-#[derive(Debug, Default, PartialEq)]
-pub struct Ask {
-    /// FTS5 query for db::Query::fts (None when the prompt had no words to match).
-    pub fts: Option<String>,
-    pub since: Option<i64>,
-    pub until: Option<i64>,
-    /// Day of week, 0 = Sunday .. 6 = Saturday (SQLite `strftime('%w')`).
-    pub weekday: Option<u8>,
-    /// Local hours [start, end), end may be 24.
-    pub hours: Option<(u8, u8)>,
-}
-
-impl Ask {
-    pub fn is_empty(&self) -> bool {
-        self.fts.is_none() && self.since.is_none() && self.until.is_none() && self.weekday.is_none() && self.hours.is_none()
-    }
-
-    /// Copy the date and time filters into a query. `fts` is left to the caller (the TUI prefixes it).
-    pub fn apply(&self, q: &mut crate::db::Query) {
-        (q.since, q.until, q.weekday, q.hours) = (self.since, self.until, self.weekday, self.hours);
-    }
-}
 
 const WEEKDAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 
@@ -74,12 +52,12 @@ fn clock(low: &[String], i: usize, bare: bool) -> Option<(u8, bool, usize)> {
     Some((out.0 as u8, out.1, out.2))
 }
 
-/// Words that carry no search meaning in a request.
+/// Filler words with no search meaning. Words in NAME_END are dropped too (see `parse`).
 const STOP: &[&str] = &[
-    "a", "about", "all", "an", "and", "any", "anything", "are", "between", "every", "o'clock", "everything", "something", "stuff", "at", "containing", "did", "email", "emails", "find", "for", "get",
-    "i", "in", "is", "look", "looking", "mail", "mails", "me", "mention", "mentioning", "mentions", "message",
-    "messages", "my", "of", "on", "please", "re", "received", "regarding", "said", "sent", "show", "some", "that",
-    "the", "there", "was", "were", "what", "where", "which", "who", "with", "wrote",
+    "a", "all", "an", "any", "anything", "are", "did", "email", "emails", "everything", "find", "for", "get", "i",
+    "is", "look", "looking", "mail", "mails", "me", "mention", "mentions", "message", "messages", "my", "o'clock",
+    "of", "please", "said", "show", "some", "something", "stuff", "the", "there", "was", "were", "what", "where",
+    "who", "wrote",
 ];
 /// Words that end a sender/recipient name.
 const NAME_END: &[&str] = &[
@@ -122,7 +100,8 @@ fn name_term(col: &str, words: &[String]) -> String {
     }
 }
 
-pub fn parse(prompt: &str, now: DateTime<Local>) -> Ask {
+/// Fill `base` (limit, sort, field from config) with the words and date/time filters of `prompt`.
+pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
     let day = |d: NaiveDate| Local.from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().unwrap().timestamp();
     let today = now.date_naive();
     let toks = tokens(prompt);
@@ -293,7 +272,7 @@ pub fn parse(prompt: &str, now: DateTime<Local>) -> Ask {
         }
         i += 1;
     }
-    Ask { fts: (!terms.is_empty()).then(|| terms.join(" ")), since, until, weekday: wday, hours }
+    Query { fts: (!terms.is_empty()).then(|| terms.join(" ")), since, until, weekday: wday, hours, ..base }
 }
 
 /// The calendar day before `ts` (DST-safe, unlike `ts - 86_400`).
@@ -302,7 +281,7 @@ fn prev_day(ts: i64, date_fmt: &str) -> String {
 }
 
 /// One-line summary of what will be searched, e.g. `from:"Alice Smith" invoice · 2026-11-26`.
-pub fn explain(a: &Ask, date_fmt: &str) -> String {
+pub fn explain(a: &Query, date_fmt: &str) -> String {
     let d = |ts: i64| {
         let Some(t) = Local.timestamp_opt(ts, 0).single() else { return String::new() };
         let midnight = t.time() == chrono::NaiveTime::MIN;
@@ -339,8 +318,8 @@ mod tests {
     fn ts(y: i32, m: u32, d: u32) -> i64 {
         Local.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap().timestamp()
     }
-    fn p(s: &str) -> Ask {
-        parse(s, now())
+    fn p(s: &str) -> Query {
+        parse(s, now(), Query::new(&crate::config::SearchCfg::default()))
     }
 
     #[test]

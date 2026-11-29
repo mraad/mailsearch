@@ -57,9 +57,6 @@ impl Searcher {
 struct Pending {
     id: u64,
     query: db::Query,
-    /// Highlight source: the query text, or the parsed FTS terms in ask mode.
-    text: String,
-    mode: Mode,
     /// Ask mode: the parsed query shown in the status line.
     label: Option<String>,
 }
@@ -102,11 +99,11 @@ fn parse_key(s: &str) -> Result<KeyCode> {
     Ok(k)
 }
 
-/// Highlight regex for the preview: the regex itself, or the plain terms of an FTS query.
-fn highlighter(query: &str, mode: Mode) -> Option<Regex> {
-    match mode {
-        Mode::Regex => db::build_regex(query).ok(),
-        Mode::Fts | Mode::Ask => db::terms_regex(query),
+/// Highlight regex for the preview: the query's regex, or the plain terms of its FTS query.
+fn highlighter(q: &db::Query) -> Option<Regex> {
+    match q.regex.as_deref() {
+        Some(r) => db::build_regex(r).ok(),
+        None => q.fts.as_deref().and_then(db::terms_regex),
     }
 }
 
@@ -143,28 +140,25 @@ impl<'a> App<'a> {
             return;
         }
         let mut query = db::Query::new(&self.cfg.search);
-        let (mut text, mut label) = (q.clone(), None);
+        let mut label = None;
         match self.mode {
             Mode::Fts => query.fts = Some(prefix_last(&q)),
-            Mode::Regex => query.regex = Some(q.clone()),
+            Mode::Regex => query.regex = Some(q),
             Mode::Ask => {
-                let a = crate::ask::parse(&q, chrono::Local::now());
-                let shown = crate::ask::explain(&a, "%Y-%m-%d");
-                if a.is_empty() {
+                // Submitted with Enter, so words are complete: no prefix match.
+                query = crate::ask::parse(&q, chrono::Local::now(), query);
+                let shown = crate::ask::explain(&query, "%Y-%m-%d");
+                if query.is_empty() {
                     self.pending = None;
                     self.hits.clear();
                     self.hl = None;
                     self.status = shown;
                     return;
                 }
-                // Submitted with Enter, so words are complete: no prefix match.
-                text = a.fts.clone().unwrap_or_default();
-                query.fts = a.fts.clone();
-                a.apply(&mut query);
                 label = Some(shown);
             }
         }
-        self.send(Pending { id: 0, query, text, mode: self.mode, label });
+        self.send(Pending { id: 0, query, label });
     }
 
     fn send(&mut self, mut p: Pending) {
@@ -191,7 +185,7 @@ impl<'a> App<'a> {
                         None => stats,
                     };
                     self.list.select(if self.hits.is_empty() { None } else { Some(0) });
-                    self.hl = highlighter(&p.text, p.mode);
+                    self.hl = highlighter(&p.query);
                     self.preview = None;
                     self.scroll = 0;
                 }
@@ -548,11 +542,16 @@ mod tests {
 
     #[test]
     fn highlight_terms() {
-        let re = highlighter("from:bob \"pay invoice\" OR lunch*", Mode::Fts).unwrap();
+        let q = |fts: Option<&str>, regex: Option<&str>| db::Query {
+            fts: fts.map(Into::into),
+            regex: regex.map(Into::into),
+            ..db::Query::new(&crate::config::SearchCfg::default())
+        };
+        let re = highlighter(&q(Some("from:bob \"pay invoice\" OR lunch*"), None)).unwrap();
         assert!(re.is_match("Lunch with Bob"));
         assert!(!re.is_match("OR"));
-        assert!(highlighter("AND", Mode::Fts).is_none());
-        assert!(highlighter(r"\d+", Mode::Regex).unwrap().is_match("x42"));
+        assert!(highlighter(&q(Some("AND"), None)).is_none());
+        assert!(highlighter(&q(None, Some(r"\d+"))).unwrap().is_match("x42"));
     }
 
     #[test]

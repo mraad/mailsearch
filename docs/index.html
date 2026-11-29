@@ -151,7 +151,7 @@ Last updated: 2026-11-29</p>
   <tr><td>OS</td><td>macOS (reads <code>~/Library/Mail/V*</code>)</td><td>macOS 27, Mail store <code>V10</code></td></tr>
   <tr><td>Rust toolchain</td><td>Edition 2024. Minimum version not tested.</td><td>cargo 1.97.1</td></tr>
   <tr><td>Permission</td><td>Full Disk Access for the process that runs mailsearch</td><td>Terminal app</td></tr>
-  <tr><td>Disk</td><td>About 17 KB of index per message</td><td>~650 MiB for ~39,000 messages</td></tr>
+  <tr><td>Disk</td><td>About 15 KB of index per message</td><td>~970 MiB for ~67,000 messages</td></tr>
 </table>
 <p>Main Rust crates: <code>rusqlite</code> 0.43 (bundled SQLite with FTS5), <code>mail-parser</code> 0.11, <code>notify</code> 9 with <code>notify-debouncer-full</code> 0.8, <code>ratatui</code> 0.30, <code>rmcp</code> 3.12, <code>regex</code> 1, <code>clap</code> 4, <code>serde_yaml_ng</code> 0.10.</p>
 
@@ -232,8 +232,6 @@ Last updated: 2026-11-29</p>
   <tr><td><code>tui.keys.quit</code></td><td>key name</td><td><code>esc</code></td><td>Quit. Key names: <code>enter</code>, <code>tab</code>, <code>esc</code>, <code>backtab</code>, <code>f1</code>..<code>f12</code>, or one character.</td></tr>
   <tr><td><code>mcp.enabled_tools</code></td><td>list</td><td><code>[search_mail, get_message, open_in_mail]</code></td><td>MCP tools to offer. Tools not in the list are removed.</td></tr>
   <tr><td><code>mcp.max_limit</code></td><td>integer</td><td><code>200</code></td><td>Upper limit for the <code>limit</code> argument of <code>search_mail</code>.</td></tr>
-  <tr><td><code>semantic.enabled</code></td><td>boolean</td><td><code>false</code></td><td>Reserved for phase 2. Ignored in version 0.1.0.</td></tr>
-  <tr><td><code>semantic.model</code></td><td>string</td><td><code>bge-small-en-v1.5</code></td><td>Reserved for phase 2. Ignored in version 0.1.0.</td></tr>
 </table>
 <p>Mailbox globs match the mailbox name as shown in results, for example <code>INBOX</code> or <code>[Gmail]/All Mail</code>. A <code>*</code> also matches <code>/</code>. A filter change takes effect at the next sync: rows are added or removed.</p>
 <p class="caution">Do not change <code>index.tokenizer</code> without a rebuild. mailsearch refuses to open an index made with a different tokenizer.</p>
@@ -322,17 +320,17 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <p>A regex search reads the text of every message (full scan). Add an FTS query to make the set smaller.</p>
 
 <h2 id="results">8. Results and performance</h2>
-<p>Measured on Apple Silicon Mac, macOS 27, with ~39,000 to ~39,000 indexed messages. Times are wall-clock times of single runs.</p>
+<p>Measured on 2026-11-29 on Apple Silicon Mac, macOS 27, with ~67,000 indexed messages (Trash and Deleted Items included). Times are wall-clock times of single runs.</p>
 <table>
   <tr><th>Operation</th><th class="num">Time</th><th>Note</th></tr>
-  <tr><td>First index (<code>index --rebuild</code>)</td><td class="num">22.0 s</td><td>~39,000 messages</td></tr>
-  <tr><td>Sync, no changes, warm file cache</td><td class="num">1.1 s</td><td>Walk and stat of all files</td></tr>
+  <tr><td>First index (<code>index --rebuild</code>)</td><td class="num">24.8 s</td><td>~67,000 messages</td></tr>
+  <tr><td>Sync, no changes, warm file cache</td><td class="num">1.0 s</td><td>Walk and stat of all files</td></tr>
   <tr><td>Sync, 13 new messages, cold file cache</td><td class="num">6.9 s</td><td>First run after a long pause</td></tr>
-  <tr><td>Word search (<code>invoice</code>)</td><td class="num">0.02 s</td><td>Includes process start</td></tr>
-  <tr><td>One-letter prefix (<code>a*</code>)</td><td class="num">0.56 - 1.1 s</td><td>Ranks about 38,700 matches</td></tr>
-  <tr><td>Regex, full scan (<code>invoice\s+#?\d{5,}</code>)</td><td class="num">0.20 s</td><td></td></tr>
+  <tr><td>Word search (<code>invoice</code>)</td><td class="num">0.03 s</td><td>Includes process start</td></tr>
+  <tr><td>One-letter prefix (<code>a*</code>)</td><td class="num">0.73 s</td><td>Ranks almost every message. The TUI stays responsive during this search.</td></tr>
+  <tr><td>Regex, full scan (<code>invoice\s+#?\d{5,}</code>)</td><td class="num">0.28 s</td><td></td></tr>
   <tr><td>New or deleted file visible in search (<code>watch</code>)</td><td class="num">0.4 s</td><td>Scratch store, <code>debounce_ms: 300</code></td></tr>
-  <tr><td>Index size</td><td class="num">~650 MiB</td><td>~39,000 messages</td></tr>
+  <tr><td>Index size</td><td class="num">~970 MiB</td><td>~67,000 messages</td></tr>
 </table>
 <p>Recall check: for two test words, the number of distinct messages found equals the number found by a raw <code>rg</code> scan of the <code>.emlx</code> files. The only file <code>rg</code> found that the index missed has the word inside an HTML image attribute.</p>
 
@@ -390,15 +388,14 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 </table>
 <p>Unit: messages per second, steady state. All Core ML runs have a minimum cosine of 0.9989 or higher against fp32.</p>
 <ul>
-  <li>The GPU is the fastest at every shape. All 39,000 messages take about 40 s at sequence length 256.</li>
+  <li>The GPU is the fastest at every shape. At about 1,000 messages per second (sequence length 256), the 67,000 messages indexed now take about 70 s.</li>
   <li>The Neural Engine is faster than the CPU only at sequence length 128. Its first load compiles the model (2 to 19 s).</li>
   <li>Decision: use a converted Core ML model on the GPU for the first embedding run. Do not use the ONNX Runtime Core ML provider.</li>
   <li>Not measured: power use (needs <code>sudo powermetrics</code>), and search quality at sequence length 128 versus 256.</li>
 </ul>
-<p>Run the spikes again:</p>
-<pre><code>cd spikes/ane &amp;&amp; cargo run --release -- 512 cpu,ane,gpu,all
-uv run --python 3.12 --with "coremltools&gt;=8.3" --with "torch==2.7.0" --with "transformers&lt;4.50" --with "numpy&lt;2.3" spikes/ane/coreml_spike.py 512 256 32</code></pre>
-<p>The Rust spike needs <code>spikes/ane/models/model.onnx</code> and <code>tokenizer.json</code> from the Hugging Face repository <code>BAAI/bge-small-en-v1.5</code>. The <code>models/</code> folder is not in Git.</p>
+<p>Run the Core ML spike again (option 1 code was removed after it lost; it is in the git history):</p>
+<pre><code>uv run --python 3.12 --with "coremltools&gt;=8.3" --with "torch==2.7.0" --with "transformers&lt;4.50" --with "numpy&lt;2.3" spikes/ane/coreml_spike.py 512 256 32</code></pre>
+<p>The script downloads the model from the Hugging Face repository <code>BAAI/bge-small-en-v1.5</code> and writes the converted model to <code>spikes/ane/models/</code>, which is not in Git.</p>
 
 <h2 id="reference">12. Reference</h2>
 <h3 id="ref-cli">Commands</h3>
@@ -464,6 +461,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
   <tr><td><code>src/main.rs</code></td><td>CLI commands, output, <code>open</code></td></tr>
   <tr><td><code>src/config.rs</code></td><td>YAML config, defaults, mailbox filter</td></tr>
   <tr><td><code>src/emlx.rs</code></td><td><code>.emlx</code> parse, mailbox names</td></tr>
+  <tr><td><code>src/ask.rs</code></td><td>Plain-English requests: words, names, dates, weekdays, hours</td></tr>
   <tr><td><code>src/db.rs</code></td><td>Schema, writes, search, snippets, lookups</td></tr>
   <tr><td><code>src/sync.rs</code></td><td>Full sync and <code>watch</code></td></tr>
   <tr><td><code>src/tui.rs</code></td><td>TUI</td></tr>
@@ -471,11 +469,11 @@ CREATE VIRTUAL TABLE msgs USING fts5(
   <tr><td><code>config.example.yaml</code></td><td>All config keys with defaults</td></tr>
   <tr><td><code>launchd/local.mailsearch.plist</code></td><td>launchd service template</td></tr>
   <tr><td><code>tasks/todo.md</code></td><td>Status and phase 2 checklist</td></tr>
-  <tr><td><code>spikes/ane/</code></td><td>Embedding spike code and <code>RESULTS.md</code></td></tr>
+  <tr><td><code>spikes/ane/</code></td><td>Embedding spike: <code>coreml_spike.py</code> and <code>RESULTS.md</code></td></tr>
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 37 unit tests
+<pre><code>cargo test                    # 48 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 

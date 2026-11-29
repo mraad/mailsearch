@@ -5,7 +5,8 @@ Model: `BAAI/bge-small-en-v1.5` ONNX (133 MB), CLS pooling + L2 norm, 384 dims.
 Input: subject + first 2,000 body chars from the mailsearch index; fixed shape batch 32 x 256 tokens.
 Runtime: `ort` 2.0.0-rc.15 (ONNX Runtime 1.31), CoreML EP with MLProgram, static input shapes.
 
-Run: `cargo run --release -- <N> cpu,ane,gpu,all,cmlcpu [seq] [batch]` (models/ is gitignored; see below).
+Option 1 ran from a Rust spike crate (`ort` + `tokenizers`). It lost, so the crate was removed; it is in
+the git history. Option 3 is `coreml_spike.py` (below).
 
 ## Option 1: ONNX Runtime + CoreML execution provider
 

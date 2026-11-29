@@ -22,7 +22,6 @@ pub struct Config {
     pub output: OutputCfg,
     pub tui: TuiCfg,
     pub mcp: McpCfg,
-    pub semantic: SemanticCfg,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -106,14 +105,6 @@ pub struct McpCfg {
     pub max_limit: usize,
 }
 
-/// Phase 2 placeholder: parsed so the key is valid, ignored in v1.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct SemanticCfg {
-    pub enabled: bool,
-    pub model: String,
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -128,7 +119,6 @@ impl Default for Config {
             output: OutputCfg::default(),
             tui: TuiCfg::default(),
             mcp: McpCfg::default(),
-            semantic: SemanticCfg::default(),
         }
     }
 }
@@ -175,12 +165,6 @@ impl Default for McpCfg {
         }
     }
 }
-impl Default for SemanticCfg {
-    fn default() -> Self {
-        Self { enabled: false, model: "bge-small-en-v1.5".into() }
-    }
-}
-
 pub fn expand(p: &str) -> PathBuf {
     match (p.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
