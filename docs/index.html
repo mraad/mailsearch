@@ -467,6 +467,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
   <tr><td><code>src/main.rs</code></td><td>CLI commands, output, <code>open</code></td></tr>
   <tr><td><code>src/config.rs</code></td><td>YAML config, defaults, mailbox filter</td></tr>
   <tr><td><code>src/emlx.rs</code></td><td><code>.emlx</code> parse, mailbox names</td></tr>
+  <tr><td><code>src/chunk.rs</code></td><td>Phase 2: split messages into chunks for embedding (tests only for now)</td></tr>
   <tr><td><code>src/ask.rs</code></td><td>Plain-English requests: words, names, dates, weekdays, hours</td></tr>
   <tr><td><code>src/db.rs</code></td><td>Schema, writes, search, snippets, lookups</td></tr>
   <tr><td><code>src/sync.rs</code></td><td>Full sync and <code>watch</code></td></tr>
@@ -479,7 +480,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 50 unit tests
+<pre><code>cargo test                    # 55 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 

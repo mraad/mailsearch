@@ -1,4 +1,7 @@
 mod ask;
+// Phase 2: not wired into indexing until embeddings land; compiled for tests and measurement only.
+#[cfg(test)]
+mod chunk;
 mod config;
 mod db;
 mod emlx;

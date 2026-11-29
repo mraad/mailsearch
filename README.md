@@ -525,7 +525,9 @@ Recall check (2026-11-29): two test words were searched. mailsearch found the sa
 
 The status is in [tasks/todo.md](tasks/todo.md).
 
-- **Phase 2: semantic search.** Find messages by meaning, with embeddings (one vector of numbers per message). The vectors go in the same SQLite file with `sqlite-vec`. A spike measured the options. Results: [spikes/ane/RESULTS.md](spikes/ane/RESULTS.md).
+- **Phase 2: semantic search.** Find messages by meaning, with embeddings (vectors of numbers). The vectors go in the same SQLite file with `sqlite-vec`. A spike measured the options. Results: [spikes/ane/RESULTS.md](spikes/ane/RESULTS.md).
+  - Each message is split into chunks of up to 140 words, with a 24-word overlap, before embedding (`src/chunk.rs`). Quotes, signatures, URLs, and long junk words are removed first.
+  - On ~54,000 unique messages this gives ~232,000 chunks (mean 4.3 per message). The vectors need about 340 MiB.
 - **Phase 3: plain-English requests.** `ask` and the TUI ask mode are done. A local language model is optional. Add it only if the rules miss real requests.
 
 ### 13.3 Embedding spike results
@@ -601,6 +603,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 | `src/emlx.rs` | `.emlx` parse, mailbox names |
 | `src/db.rs` | Schema, writes, search, snippets, message lookup |
 | `src/ask.rs` | Plain-English requests: words, names, dates, weekdays, hours |
+| `src/chunk.rs` | Phase 2: split messages into chunks for embedding (tests only for now) |
 | `src/sync.rs` | Full sync and `watch` |
 | `src/tui.rs` | TUI |
 | `src/mcp.rs` | MCP server |
@@ -614,7 +617,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 ## 15. Development
 
 ```sh
-cargo test                    # 50 unit tests
+cargo test                    # 55 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```

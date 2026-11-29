@@ -16,7 +16,7 @@
 
 ## Verified
 
-- [x] 50 unit tests, clippy clean
+- [x] 55 unit tests, clippy clean
 - [x] Real store (2026-11-29, Trash included): ~67,000 messages indexed in 24.8 s; no-op sync 1.0 s; index ~970 MiB
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store
@@ -41,10 +41,11 @@
 - [ ] Fallback if bge-small maps poorly to the ANE: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare retrieval quality with bge-small on ~20 known queries
 - [ ] Not ANE work (decided): FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU
 - [x] Word stems for FTS: default tokenizer is `porter unicode61 remove_diacritics 2` ("invoices" finds "invoice"); highlights use a rough stem
-- [ ] Chunking: split subject + body into ~256-token chunks with ~32-token overlap; 368/512 spike messages exceeded 256 tokens and lost their tail
-  - Chunk on paragraph boundaries first, then sentences, then tokens; drop quoted reply text (`>` lines) and signatures before chunking
-  - Measure chunks per message on the real store; estimate disk (chunks x 384 x 4 bytes) and first-run time at ~1,000 chunks/s (GPU)
-  - Cap chunks per message (e.g. 16) so huge newsletters do not dominate
+- [x] Chunker (`src/chunk.rs`, test-only until embeddings land): subject + up to 140 words, cut at paragraph > sentence > word, 24-word overlap, max 16 chunks; `clean` drops quotes, reply headers, signatures, URLs, HTML entities, and words with no letter/digit or over 30 chars
+- [x] Measured on the real store (`cargo test --release chunk_stats -- --ignored --nocapture`): ~54,000 unique messages (~67,000 rows) -> ~232,000 chunks, mean 4.3, p50 2, p90 13; ~3,800 messages hit the cap; ~340 MiB of vectors; ~3.9 min at 995 chunks/s
+- [x] Token calibration with the bge-small tokenizer: 1.6 tokens/word; at 140 words p50 177 / p90 251 tokens, 9.2% of chunks over 256 (180 words: 25%). Junk words over 30 chars were 0.7% of words but 10% of tokens, hence the filter
+- [ ] Embed once per Message-ID (Gmail labels duplicate many rows)
+- [ ] When the embedding step adds the bge tokenizer, cut chunks by tokens instead of words
 - [ ] Schema: `chunks(id, msg_rowid, ord)` + `vecs` vec0 table keyed by chunk id; delete a message's chunks and vectors in the same transaction as `msgs`
 - [ ] Ranking: message score = best chunk score (max), then hybrid with bm25 via reciprocal rank fusion; snippet = best chunk
 - [ ] Backfill command `mailsearch embed` (resumable, batched, progress)
