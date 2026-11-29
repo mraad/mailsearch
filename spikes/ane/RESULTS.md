@@ -1,0 +1,63 @@
+# Neural Engine spike: results
+
+Date: 2026-11-29. Machine: Apple Silicon Mac, macOS 27.
+Model: `BAAI/bge-small-en-v1.5` ONNX (133 MB), CLS pooling + L2 norm, 384 dims.
+Input: subject + first 2,000 body chars from the mailsearch index; fixed shape batch 32 x 256 tokens.
+Runtime: `ort` 2.0.0-rc.15 (ONNX Runtime 1.31), CoreML EP with MLProgram, static input shapes.
+
+Run: `cargo run --release -- <N> cpu,ane,gpu,all,cmlcpu [seq] [batch]` (models/ is gitignored; see below).
+
+## Option 1: ONNX Runtime + CoreML execution provider
+
+| Backend | Steady docs/s (512 docs) | Session load | First batch |
+| --- | --- | --- | --- |
+| CPU (ORT default EP) | 22.7 | 0.5 s | 2.2 s |
+| CoreML, CPUAndNeuralEngine | 16.6 - 16.9 | 2.0 s | 2.8 s |
+| CoreML, CPUAndGPU | 16.6 | 1.3 s | 3.2 s |
+| CoreML, ALL | 16.8 | 2.1 s | 3.5 s |
+| CoreML, CPUOnly | 16.8 | 1.0 s | 2.5 s |
+
+- CoreML takes 562 of 623 graph nodes, split into **38 partitions**. Every batch crosses the CPU/CoreML boundary dozens of times.
+- ANE run is the same speed as CoreML forced to CPU only, and its vectors match CPU exactly (min cosine 1.00000 on 512 docs). fp16 ANE math would drift slightly. Conclusion: almost no work lands on the ANE.
+- `powermetrics --samplers ane_power` not run (needs sudo). Evidence above already says the ANE is idle; run it only to confirm.
+
+**Verdict: option 1 loses.** CPU ORT is ~35% faster than any CoreML EP setting. At 22.7 docs/s, embedding 39k messages on CPU takes ~29 min.
+
+## Option 3: coremltools ML Program (fp16, one graph)
+
+`coreml_spike.py` (uv: coremltools 8.x, torch 2.7.0, transformers <4.50) converts bge-small with fixed
+batch x seq shapes in ~5 s (`models/bge-small-b{B}-s{S}.mlpackage`, gitignored) and times each compute unit
+on the same 512 mail texts. Parity is cosine vs the torch fp32 output.
+
+| seq x batch | torch fp32 CPU | CoreML CPU_ONLY | CoreML GPU | CoreML ANE | CoreML ALL |
+| --- | --- | --- | --- | --- | --- |
+| 256 x 32 | 138 | 287 | **995** | 291 (load 19 s) | 511 |
+| 256 x 8 | 123 | 278 | **842** | 297 | 289 |
+| 128 x 32 | 307 | 710 | **1973** | 814 | 949 |
+| 128 x 8 | 240 | 549 | **1489** | 869 | 868 |
+
+(docs/s, steady state)
+
+- Parity: every Core ML backend min cosine >= 0.9989, mean >= 0.9998. ANE drifts slightly (fp16), so it really ran.
+- GPU wins at every shape: 39k messages in ~20 s (seq 128) or ~40 s (seq 256), vs ~29 min on ORT CPU.
+- ANE beats CPU only at seq 128 (~1.5x), never beats GPU. First ANE load compiles the model (2-19 s; cached afterwards by Core ML).
+- ORT CPU in the Rust spike (22.7 docs/s) is ~6x slower than torch CPU on the same shapes; not investigated, since Core ML wins anyway.
+- Not measured: power draw (`sudo powermetrics --samplers ane_power,gpu_power`), retrieval quality loss from seq 128 truncation.
+
+## Verdict
+
+- Use a converted Core ML ML Program, not the ORT CoreML EP.
+- Backfill (39k docs): `CPU_AND_GPU`, seq 256 x batch 32 keeps more text at ~1,000 docs/s (~40 s total).
+- New mail in `watch` (a few docs at a time): any unit is instant; prefer `CPU_AND_NE` if powermetrics shows it uses less power.
+- The Neural Engine is not the win here; the GPU is. Core ML (one graph, fp16) is what makes either fast.
+
+## Next
+
+- Rust integration: load the compiled model with `objc2-core-ml` (`MLModel` + `MLMultiArray`), conversion stays an offline Python step.
+- Measure power with powermetrics (needs sudo) for GPU vs ANE.
+- Pick seq 128 vs 256 by retrieval quality on ~20 known queries.
+
+## Not yet tried
+
+- Option 2: Apple `NLContextualEmbedding` (built in, ANE-backed), compare retrieval quality.
+- Cheaper CPU baseline: seq 128 (368/512 docs hit the 256 cap, so text length is the cost driver).

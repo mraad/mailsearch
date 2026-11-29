@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mailsearch: fast search for Apple Mail</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --bg: #fff; --muted: #555; --line: #ccc; --code: #f4f4f6; --warn: #b3261e; --caut: #8a5a00; --accent: #0b57d0; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e8e8ea; --bg: #161618; --muted: #a0a0a6; --line: #444; --code: #232327; --warn: #ff8a80; --caut: #ffcc66; --accent: #8ab4f8; } }
+  body { max-width: 900px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; color: var(--fg); background: var(--bg); }
+  h1 { font-size: 2rem; margin-bottom: .2rem; }
+  h2 { margin-top: 2.5rem; border-bottom: 1px solid var(--line); padding-bottom: .2rem; }
+  h3 { margin-top: 1.6rem; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  code { background: var(--code); padding: .05em .3em; border-radius: 4px; }
+  pre { background: var(--code); padding: .8rem 1rem; overflow-x: auto; border-radius: 6px; }
+  pre code { background: none; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .93em; }
+  th, td { border: 1px solid var(--line); padding: .35rem .55rem; text-align: left; vertical-align: top; }
+  th { background: var(--code); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .meta { color: var(--muted); }
+  .warning, .caution { padding: .5rem .8rem; border-left: 4px solid; border-radius: 4px; background: var(--code); }
+  .warning { border-color: var(--warn); }
+  .warning::before { content: "WARNING: "; font-weight: 700; color: var(--warn); }
+  .caution { border-color: var(--caut); }
+  .caution::before { content: "CAUTION: "; font-weight: 700; color: var(--caut); }
+  nav ol { columns: 2; }
+  figure { margin: 1.2rem 0; }
+  figcaption { color: var(--muted); font-size: .9em; }
+  svg text { font-family: -apple-system, Helvetica, Arial, sans-serif; fill: var(--fg); }
+  svg .box { fill: var(--code); stroke: var(--fg); stroke-width: 1.2; }
+  svg .store { fill: var(--bg); stroke: var(--accent); stroke-width: 1.6; }
+  svg .arrow { stroke: var(--fg); stroke-width: 1.4; fill: none; marker-end: url(#arrowhead); }
+  svg .head { fill: var(--fg); }
+</style>
+</head>
+<body>
+
+<h1>mailsearch</h1>
+<p class="meta">Fast full-text and regex search for Apple Mail, as a CLI, a TUI, and an MCP server. Version 0.1.0.<br>
+Last updated: 2026-11-29</p>
+
+<nav>
+<h2 id="contents">Contents</h2>
+<ol>
+  <li><a href="#overview">Overview</a></li>
+  <li><a href="#architecture">Architecture</a></li>
+  <li><a href="#requirements">Requirements</a></li>
+  <li><a href="#installation">Installation</a></li>
+  <li><a href="#configuration">Configuration</a></li>
+  <li><a href="#usage">Usage</a></li>
+  <li><a href="#syntax">Search syntax</a></li>
+  <li><a href="#results">Results and performance</a></li>
+  <li><a href="#troubleshooting">Troubleshooting</a></li>
+  <li><a href="#limitations">Limitations and next steps</a></li>
+  <li><a href="#embeddings">Embedding spike (Neural Engine and GPU)</a></li>
+  <li><a href="#reference">Reference</a></li>
+</ol>
+</nav>
+
+<h2 id="overview">1. Overview</h2>
+<p>The search in the macOS Mail app often finds nothing, and it has no settings to fix this. mailsearch replaces it with its own index.</p>
+<ul>
+  <li>mailsearch reads the Mail message files (<code>.emlx</code>) directly from <code>~/Library/Mail</code>.</li>
+  <li>It copies the text of each message into a SQLite database with an FTS5 index. FTS5 is the SQLite full-text search module. It finds words in many documents fast.</li>
+  <li>It searches From, To, Cc, Subject, and body in all accounts.</li>
+  <li>It supports words, exact phrases, prefixes, column filters, and regular expressions (regex).</li>
+  <li>A background process (<code>watch</code>) keeps the index equal to the Mail store as mail arrives or is deleted.</li>
+  <li>It opens a found message in the Mail app.</li>
+</ul>
+<p>mailsearch does not use Spotlight. It does not read the Mail database (<code>Envelope Index</code>). It never writes to <code>~/Library/Mail</code>.</p>
+<p>There are three front ends. All three use the same search functions:</p>
+<table>
+  <tr><th>Front end</th><th>For</th><th>Start</th></tr>
+  <tr><td>CLI</td><td>Terminal use, scripts, AI agents (with <code>--json</code>)</td><td><code>mailsearch search ...</code></td></tr>
+  <tr><td>TUI (text user interface)</td><td>Interactive search as you type, with preview</td><td><code>mailsearch</code> or <code>mailsearch tui</code></td></tr>
+  <tr><td>MCP server</td><td>AI agents that speak the Model Context Protocol, for example Claude Code</td><td><code>mailsearch mcp</code></td></tr>
+</table>
+
+<h2 id="architecture">2. Architecture</h2>
+<figure>
+<svg viewBox="0 0 760 330" width="760" style="max-width:100%;height:auto" role="img" aria-labelledby="archTitle">
+  <title id="archTitle">Data flow: Mail store files go through sync and parse into the SQLite index; CLI, TUI and MCP read the index; open hands a message to Mail.app.</title>
+  <defs><marker id="arrowhead" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon class="head" points="0 0, 9 3.5, 0 7"/></marker></defs>
+  <rect class="store" x="10" y="20" width="190" height="70" rx="8"/>
+  <text x="105" y="48" text-anchor="middle" font-size="14" font-weight="600">Mail store</text>
+  <text x="105" y="68" text-anchor="middle" font-size="12">~/Library/Mail/V10/**/*.emlx</text>
+  <rect class="box" x="10" y="140" width="190" height="80" rx="8"/>
+  <text x="105" y="164" text-anchor="middle" font-size="14" font-weight="600">sync.rs</text>
+  <text x="105" y="184" text-anchor="middle" font-size="12">walk, compare mtime/size</text>
+  <text x="105" y="202" text-anchor="middle" font-size="12">FSEvents watch (debounce)</text>
+  <rect class="box" x="270" y="140" width="170" height="80" rx="8"/>
+  <text x="355" y="164" text-anchor="middle" font-size="14" font-weight="600">emlx.rs</text>
+  <text x="355" y="184" text-anchor="middle" font-size="12">MIME parse (mail-parser)</text>
+  <text x="355" y="202" text-anchor="middle" font-size="12">text + HTML to text</text>
+  <rect class="store" x="510" y="140" width="230" height="80" rx="8"/>
+  <text x="625" y="164" text-anchor="middle" font-size="14" font-weight="600">SQLite index (db.rs)</text>
+  <text x="625" y="184" text-anchor="middle" font-size="12">files: sync state</text>
+  <text x="625" y="202" text-anchor="middle" font-size="12">msgs: FTS5 table, WAL mode</text>
+  <rect class="box" x="510" y="260" width="70" height="50" rx="8"/><text x="545" y="290" text-anchor="middle" font-size="13">CLI</text>
+  <rect class="box" x="590" y="260" width="70" height="50" rx="8"/><text x="625" y="290" text-anchor="middle" font-size="13">TUI</text>
+  <rect class="box" x="670" y="260" width="70" height="50" rx="8"/><text x="705" y="290" text-anchor="middle" font-size="13">MCP</text>
+  <rect class="store" x="270" y="260" width="170" height="50" rx="8"/><text x="355" y="290" text-anchor="middle" font-size="13">Mail.app (message://)</text>
+  <path class="arrow" d="M105 90 V138"/>
+  <path class="arrow" d="M200 180 H268"/>
+  <path class="arrow" d="M440 180 H508"/>
+  <path class="arrow" d="M625 258 V222"/>
+  <path class="arrow" d="M545 258 V222"/>
+  <path class="arrow" d="M705 258 V222"/>
+  <path class="arrow" d="M508 285 H442"/>
+  <text x="560" y="250" font-size="11">read-only</text>
+  <text x="225" y="172" font-size="11">changed files</text>
+  <text x="455" y="172" font-size="11">upsert</text>
+</svg>
+<figcaption>Figure 1. Data flow. Only <code>index</code> and <code>watch</code> write to the index. CLI, TUI, and MCP open it read-only.</figcaption>
+</figure>
+
+<h3 id="arch-sync">Sync</h3>
+<ol>
+  <li>The sync walks the Mail store and gets path, modification time, and size for each <code>.emlx</code> file.</li>
+  <li>It compares this list with the <code>files</code> table.</li>
+  <li>It parses new and changed files in parallel (rayon), in batches of 500.</li>
+  <li>It writes each batch in one transaction. An interrupted first run keeps the batches it finished.</li>
+  <li>It deletes rows for files that are gone or that a mailbox filter now excludes.</li>
+</ol>
+<p><code>watch</code> runs this sync once at start. Then it listens to FSEvents (the macOS file change service) on the Mail store. After each burst of changes under a <code>*.mbox</code> folder, it waits for the debounce time and runs the sync again. It ignores changes in <code>MailData</code>, where Mail keeps its own database.</p>
+
+<h3 id="arch-parse">Parse</h3>
+<p>An <code>.emlx</code> file has three parts: a first line with a byte count N, then N bytes of RFC 822 message, then an XML property list. mailsearch reads only the message part.</p>
+<ul>
+  <li>Headers kept: Message-ID, Date, From, To, Cc, Subject.</li>
+  <li>Body: all text parts, plus the text of each HTML part that is not already a text source. Many senders put only "View in browser" in the plain part, so the HTML text is necessary.</li>
+  <li>Body text is cut at <code>index.max_body_bytes</code> (default 1 MiB).</li>
+  <li>Attachment contents are not read.</li>
+  <li>Files with no mail headers (for example Exchange calendar items) are counted as <code>failed</code>. They are recorded so the sync does not try them again.</li>
+</ul>
+
+<h3 id="arch-search">Search</h3>
+<ol>
+  <li>The query goes to FTS5 (<code>MATCH</code>), to a regex filter (<code>regexp()</code>, a Rust function registered in SQLite), or to both.</li>
+  <li>Results are sorted by FTS5 rank (BM25) or by date.</li>
+  <li>Copies of one message in many mailboxes (for example Gmail labels) show once. The key is the Message-ID.</li>
+  <li>After the result list is complete, mailsearch makes a snippet for each kept hit. It finds the first match in the subject and body and keeps about 120 characters around it.</li>
+</ol>
+
+<h2 id="requirements">3. Requirements</h2>
+<table>
+  <tr><th>Item</th><th>Requirement</th><th>Verified on</th></tr>
+  <tr><td>Computer</td><td>Mac with the Mail app and at least one account</td><td>Apple Silicon Mac</td></tr>
+  <tr><td>OS</td><td>macOS (reads <code>~/Library/Mail/V*</code>)</td><td>macOS 27, Mail store <code>V10</code></td></tr>
+  <tr><td>Rust toolchain</td><td>Edition 2024. Minimum version not tested.</td><td>cargo 1.97.1</td></tr>
+  <tr><td>Permission</td><td>Full Disk Access for the process that runs mailsearch</td><td>Terminal app</td></tr>
+  <tr><td>Disk</td><td>About 17 KB of index per message</td><td>~650 MiB for ~39,000 messages</td></tr>
+</table>
+<p>Main Rust crates: <code>rusqlite</code> 0.43 (bundled SQLite with FTS5), <code>mail-parser</code> 0.11, <code>notify</code> 9 with <code>notify-debouncer-full</code> 0.8, <code>ratatui</code> 0.30, <code>rmcp</code> 3.12, <code>regex</code> 1, <code>clap</code> 4, <code>serde_yaml_ng</code> 0.10.</p>
+
+<h2 id="installation">4. Installation</h2>
+<h3 id="install-build">Build and install</h3>
+<ol>
+  <li>Open a terminal in the project folder.</li>
+  <li>Run <code>cargo install --path .</code>. The binary goes to <code>~/.cargo/bin/mailsearch</code>.</li>
+  <li>Optional: run <code>mailsearch config init</code>. This writes <code>~/.config/mailsearch/config.yaml</code> with all defaults.</li>
+</ol>
+
+<h3 id="install-fda">Give Full Disk Access</h3>
+<p>macOS blocks access to <code>~/Library/Mail</code> without this permission. The error is <code>cannot read ~/Library/Mail (grant Full Disk Access?)</code>.</p>
+<ol>
+  <li>Open System Settings.</li>
+  <li>Go to Privacy &amp; Security &gt; Full Disk Access.</li>
+  <li>Add the terminal app you use (for manual use).</li>
+  <li>Add <code>~/.cargo/bin/mailsearch</code> (for the launchd service).</li>
+</ol>
+
+<h3 id="install-index">Make the first index</h3>
+<ol>
+  <li>Run <code>mailsearch index</code>.</li>
+  <li>Wait for the result line. Example from the verified machine:
+<pre><code>scanned 39283 added 39283 updated 0 deleted 0 failed 0 | 39283 messages in 22.0s</code></pre></li>
+</ol>
+
+<h3 id="install-launchd">Keep the index in sync (launchd)</h3>
+<p>launchd is the macOS service manager. The project includes a template at <code>launchd/local.mailsearch.plist</code>. It runs <code>mailsearch watch</code> at login and restarts it if it stops.</p>
+<ol>
+  <li>Make the plist with your home folder:
+<pre><code>sed "s|__HOME__|$HOME|g" launchd/local.mailsearch.plist &gt; ~/Library/LaunchAgents/local.mailsearch.plist</code></pre></li>
+  <li>Load the service:
+<pre><code>launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.mailsearch.plist</code></pre></li>
+  <li>Examine the log. Each sync writes one line in the form <code>HH:MM:SS +added ~updated -deleted !failed total N (seconds)</code>.
+<pre><code>tail -f ~/Library/Logs/mailsearch.log</code></pre></li>
+</ol>
+<p>To stop the service, run <code>launchctl bootout gui/$(id -u)/local.mailsearch</code>.</p>
+
+<h2 id="configuration">5. Configuration</h2>
+<p>The config file is YAML. mailsearch looks for it in this order:</p>
+<ol>
+  <li>The <code>--config PATH</code> flag. If this file does not exist, mailsearch stops with an error.</li>
+  <li>The <code>MAILSEARCH_CONFIG</code> environment variable.</li>
+  <li><code>~/.config/mailsearch/config.yaml</code>. If this file does not exist, mailsearch uses the defaults.</li>
+</ol>
+<p>Rules:</p>
+<ul>
+  <li>Every key is optional. A partial file merges with the defaults.</li>
+  <li>CLI flags override the file. The file overrides the defaults.</li>
+  <li>An unknown key is an error, for example <code>search: unknown field `limt`, expected one of `limit`, `default_field`, `sort`</code>.</li>
+  <li>A leading <code>~/</code> in a path means your home folder.</li>
+  <li><code>mailsearch config show</code> prints the effective config.</li>
+</ul>
+
+<table>
+  <tr><th>Key</th><th>Type</th><th>Default</th><th>Effect</th></tr>
+  <tr><td><code>mail_root</code></td><td>path or null</td><td><code>null</code></td><td>Mail store folder. Null means the newest <code>~/Library/Mail/V*</code>.</td></tr>
+  <tr><td><code>db_path</code></td><td>path</td><td><code>~/Library/Application Support/mailsearch/index.db</code></td><td>Index database file.</td></tr>
+  <tr><td><code>include_mailboxes</code></td><td>list of globs</td><td><code>[]</code></td><td>Index only mailboxes that match. Empty means all.</td></tr>
+  <tr><td><code>exclude_mailboxes</code></td><td>list of globs</td><td><code>["*Junk*", "*Trash*", "*Spam*", "*Deleted Items*"]</code></td><td>Do not index mailboxes that match.</td></tr>
+  <tr><td><code>index.threads</code></td><td>integer</td><td><code>0</code></td><td>Parser threads. 0 means all cores.</td></tr>
+  <tr><td><code>index.batch_size</code></td><td>integer</td><td><code>500</code></td><td>Messages per write transaction.</td></tr>
+  <tr><td><code>index.max_body_bytes</code></td><td>integer, bytes</td><td><code>1048576</code></td><td>Body text kept per message.</td></tr>
+  <tr><td><code>index.tokenizer</code></td><td>string</td><td><code>"unicode61 remove_diacritics 2"</code></td><td>FTS5 tokenizer. A change needs <code>mailsearch index --rebuild</code>.</td></tr>
+  <tr><td><code>watch.debounce_ms</code></td><td>integer, ms</td><td><code>2000</code></td><td>Wait time after the last file change before a sync.</td></tr>
+  <tr><td><code>watch.reconcile_on_start</code></td><td>boolean</td><td><code>true</code></td><td>Run a full sync before watching. This catches changes made while <code>watch</code> was stopped.</td></tr>
+  <tr><td><code>search.limit</code></td><td>integer</td><td><code>50</code></td><td>Maximum results.</td></tr>
+  <tr><td><code>search.default_field</code></td><td>enum</td><td><code>any</code></td><td>Field for <code>--regex</code>: <code>any</code>, <code>body</code>, <code>subject</code>, <code>from</code>, <code>to</code>, <code>cc</code>.</td></tr>
+  <tr><td><code>search.sort</code></td><td>enum</td><td><code>rank</code></td><td><code>rank</code> (relevance) or <code>date</code> (newest first). Regex-only searches always sort by date.</td></tr>
+  <tr><td><code>output.json</code></td><td>boolean</td><td><code>false</code></td><td>Same as <code>--json</code>.</td></tr>
+  <tr><td><code>output.color</code></td><td>enum</td><td><code>auto</code></td><td><code>auto</code>, <code>always</code>, <code>never</code>. Auto uses color only on a terminal and only if <code>NO_COLOR</code> is not set.</td></tr>
+  <tr><td><code>output.date_format</code></td><td>strftime string</td><td><code>"%Y-%m-%d %H:%M"</code></td><td>Date format in CLI and TUI output (local time).</td></tr>
+  <tr><td><code>tui.debounce_ms</code></td><td>integer, ms</td><td><code>100</code></td><td>Search delay after the last keystroke.</td></tr>
+  <tr><td><code>tui.preview</code></td><td>boolean</td><td><code>true</code></td><td>Show the message preview pane.</td></tr>
+  <tr><td><code>tui.keys.open</code></td><td>key name</td><td><code>enter</code></td><td>Open the selected message in Mail.</td></tr>
+  <tr><td><code>tui.keys.toggle_mode</code></td><td>key name</td><td><code>tab</code></td><td>Switch between search and regex mode.</td></tr>
+  <tr><td><code>tui.keys.quit</code></td><td>key name</td><td><code>esc</code></td><td>Quit. Key names: <code>enter</code>, <code>tab</code>, <code>esc</code>, <code>backtab</code>, <code>f1</code>..<code>f12</code>, or one character.</td></tr>
+  <tr><td><code>mcp.enabled_tools</code></td><td>list</td><td><code>[search_mail, get_message, open_in_mail]</code></td><td>MCP tools to offer. Tools not in the list are removed.</td></tr>
+  <tr><td><code>mcp.max_limit</code></td><td>integer</td><td><code>200</code></td><td>Upper limit for the <code>limit</code> argument of <code>search_mail</code>.</td></tr>
+  <tr><td><code>semantic.enabled</code></td><td>boolean</td><td><code>false</code></td><td>Reserved for phase 2. Ignored in version 0.1.0.</td></tr>
+  <tr><td><code>semantic.model</code></td><td>string</td><td><code>bge-small-en-v1.5</code></td><td>Reserved for phase 2. Ignored in version 0.1.0.</td></tr>
+</table>
+<p>Mailbox globs match the mailbox name as shown in results, for example <code>INBOX</code> or <code>[Gmail]/All Mail</code>. A <code>*</code> also matches <code>/</code>. A filter change takes effect at the next sync: rows are added or removed.</p>
+<p class="caution">Do not change <code>index.tokenizer</code> without a rebuild. mailsearch refuses to open an index made with a different tokenizer.</p>
+
+<h2 id="usage">6. Usage</h2>
+<h3 id="usage-cli">CLI search</h3>
+<pre><code>mailsearch search invoice
+mailsearch search '"exact phrase"'
+mailsearch search 'invo*'
+mailsearch search 'from:alice@example.com'
+mailsearch search 'subject:invoice NOT paid'
+mailsearch search --regex 'invoice\s+#?\d{5,}'
+mailsearch search --regex '(?-i)ACME' --field subject
+mailsearch search invoice --regex '\$\d+' --since 90d --sort date --limit 20</code></pre>
+<p>Each hit uses two lines: number, date, sender, subject; then mailbox and snippet. Example:</p>
+<pre><code>  1  2026-07-29 12:36  Acme &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply
+     [[Gmail]/Important] …Invoice #100234 from Acme Supply Thank you for your order …</code></pre>
+<p>On a terminal, matches show in bold yellow.</p>
+
+<h3 id="usage-show">Show and open a message</h3>
+<p>Each search saves its result ids to <code>~/Library/Caches/mailsearch/last.json</code>. A number argument refers to that list.</p>
+<pre><code>mailsearch show 1                       # full headers and body of result 1
+mailsearch open 1                       # open result 1 in Mail.app
+mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &lt; &gt;</code></pre>
+<p><code>open</code> uses the URL <code>message://%3C&lt;Message-ID&gt;%3E</code>. If the message has no Message-ID, it opens the <code>.emlx</code> file.</p>
+
+<h3 id="usage-tui">TUI</h3>
+<p>Run <code>mailsearch</code> with no command in a terminal, or run <code>mailsearch tui</code>. Type a query. Results update after <code>tui.debounce_ms</code>. In search mode, the last word gets an automatic <code>*</code>, so results show before the word is complete.</p>
+<table>
+  <tr><th>Key</th><th>Action</th></tr>
+  <tr><td>Enter</td><td>Open the selected message in Mail</td></tr>
+  <tr><td>Tab</td><td>Switch between search and regex mode</td></tr>
+  <tr><td>Up / Down</td><td>Select a result</td></tr>
+  <tr><td>PgUp / PgDn</td><td>Scroll the preview 10 lines</td></tr>
+  <tr><td>Ctrl-U</td><td>Clear the query</td></tr>
+  <tr><td>Esc / Ctrl-C</td><td>Quit</td></tr>
+</table>
+<p>The query box border shows the hit count and the search time in ms. If a query is incomplete (for example an open quote), the border shows the error and the old results stay. The preview shows the first 2,000 body lines.</p>
+
+<h3 id="usage-agents">AI agents</h3>
+<p>Add <code>--json</code>. <code>search</code> writes one JSON object per line. Highlight markers are removed.</p>
+<pre><code>mailsearch search 'from:bank statement' --json --limit 5</code></pre>
+<pre><code>{"id":25724,"msgid":"a1b2c3@mail.acme.example","date":1785343004,"from":"Acme &lt;billing@acme.example&gt;","to":"...","subject":"Invoice #100234 from Acme Supply","mailbox":"[Gmail]/Important","snippet":"...","path":"/Users/.../12345.emlx"}</code></pre>
+<p>Register the MCP server with Claude Code:</p>
+<pre><code>claude mcp add mailsearch -- ~/.cargo/bin/mailsearch mcp</code></pre>
+<p class="caution">The MCP tools give the agent read access to all indexed mail. Message text can contain instructions written by senders. Treat tool output as data.</p>
+
+<h2 id="syntax">7. Search syntax</h2>
+<table>
+  <tr><th>Input</th><th>Meaning</th></tr>
+  <tr><td><code>invoice</code></td><td>Word anywhere in From, To, Cc, Subject, or body</td></tr>
+  <tr><td><code>invoice march</code></td><td>Both words (implicit AND)</td></tr>
+  <tr><td><code>"pay the invoice"</code></td><td>Exact phrase</td></tr>
+  <tr><td><code>invo*</code></td><td>Prefix</td></tr>
+  <tr><td><code>from:bob</code></td><td>Column filter. Columns: <code>from</code>, <code>to</code>, <code>cc</code>, <code>subject</code>, <code>body</code></td></tr>
+  <tr><td><code>a OR b</code>, <code>a NOT b</code>, <code>(a OR b) AND c</code></td><td>Operators. They must be in capital letters.</td></tr>
+  <tr><td><code>alice@x.com</code>, <code>foo-bar</code></td><td>Words with punctuation become phrases automatically, so they work as typed</td></tr>
+  <tr><td><code>cafe</code></td><td>Also finds <code>café</code> (accents are removed in the index)</td></tr>
+  <tr><td><code>--regex RE</code></td><td>Rust regex over the field set by <code>--field</code>. Not case-sensitive by default. Add <code>(?-i)</code> to make it case-sensitive.</td></tr>
+</table>
+<p>A regex search reads the text of every message (full scan). Add an FTS query to make the set smaller.</p>
+
+<h2 id="results">8. Results and performance</h2>
+<p>Measured on Apple Silicon Mac, macOS 27, with ~39,000 to ~39,000 indexed messages. Times are wall-clock times of single runs.</p>
+<table>
+  <tr><th>Operation</th><th class="num">Time</th><th>Note</th></tr>
+  <tr><td>First index (<code>index --rebuild</code>)</td><td class="num">22.0 s</td><td>~39,000 messages</td></tr>
+  <tr><td>Sync, no changes, warm file cache</td><td class="num">1.1 s</td><td>Walk and stat of all files</td></tr>
+  <tr><td>Sync, 13 new messages, cold file cache</td><td class="num">6.9 s</td><td>First run after a long pause</td></tr>
+  <tr><td>Word search (<code>invoice</code>)</td><td class="num">0.02 s</td><td>Includes process start</td></tr>
+  <tr><td>One-letter prefix (<code>a*</code>)</td><td class="num">0.56 - 1.1 s</td><td>Ranks about 38,700 matches</td></tr>
+  <tr><td>Regex, full scan (<code>invoice\s+#?\d{5,}</code>)</td><td class="num">0.20 s</td><td></td></tr>
+  <tr><td>New or deleted file visible in search (<code>watch</code>)</td><td class="num">0.4 s</td><td>Scratch store, <code>debounce_ms: 300</code></td></tr>
+  <tr><td>Index size</td><td class="num">~650 MiB</td><td>~39,000 messages</td></tr>
+</table>
+<p>Recall check: for two test words, the number of distinct messages found equals the number found by a raw <code>rg</code> scan of the <code>.emlx</code> files. The only file <code>rg</code> found that the index missed has the word inside an HTML image attribute.</p>
+
+<h2 id="troubleshooting">9. Troubleshooting</h2>
+<table>
+  <tr><th>Symptom</th><th>Cause</th><th>Fix</th></tr>
+  <tr><td><code>cannot read ~/Library/Mail (grant Full Disk Access?)</code></td><td>The process has no Full Disk Access.</td><td>Add the terminal app or the binary in System Settings. See <a href="#install-fda">Give Full Disk Access</a>.</td></tr>
+  <tr><td><code>no ~/Library/Mail/V* folder found; set mail_root in config</code></td><td>Mail has no local store, or the store is in a different place.</td><td>Open Mail once with an account, or set <code>mail_root</code>.</td></tr>
+  <tr><td><code>no index at ... (run `mailsearch index` first)</code></td><td>The index file does not exist.</td><td>Run <code>mailsearch index</code>.</td></tr>
+  <tr><td><code>index uses tokenizer ... but config says ...</code></td><td><code>index.tokenizer</code> changed.</td><td>Run <code>mailsearch index --rebuild</code>.</td></tr>
+  <tr><td><code>bad search query "...": fts5: syntax error ...</code></td><td>Invalid FTS5 syntax, for example a lone <code>AND</code> or an open quote.</td><td>Correct the query. Put special text in double quotes.</td></tr>
+  <tr><td><code>bad regex "..."</code></td><td>Invalid regex.</td><td>Correct the pattern (Rust <code>regex</code> syntax).</td></tr>
+  <tr><td><code>invalid config ...: unknown field ...</code></td><td>Typing error in a config key.</td><td>Use the key names in <a href="#configuration">Configuration</a>.</td></tr>
+  <tr><td><code>no result #N in the last search</code></td><td><code>show N</code> or <code>open N</code> with N larger than the last result list.</td><td>Run the search again, or pass a Message-ID.</td></tr>
+  <tr><td><code>failed</code> count above 0 in the sync line</td><td>Files with no mail headers, for example Exchange calendar items. Each is logged as <code>skip PATH: reason</code>.</td><td>No action. These files are not mail.</td></tr>
+  <tr><td>The TUI stops for about 1 s on the first letter</td><td>The automatic prefix (<code>a*</code>) matches almost all messages, and ranking takes time.</td><td>Continue to type. Longer prefixes take less than 0.1 s.</td></tr>
+  <tr><td>A message is in Mail but not in results</td><td>It is in an excluded mailbox, or <code>watch</code> is not running.</td><td>Examine <code>exclude_mailboxes</code>. Run <code>mailsearch index</code>.</td></tr>
+  <tr><td>Results show messages that were deleted</td><td>No sync ran after the delete.</td><td>Run <code>mailsearch index</code>, or start the launchd service.</td></tr>
+</table>
+
+<h2 id="limitations">10. Limitations and next steps</h2>
+<h3 id="limits">Limitations in version 0.1.0</h3>
+<ul>
+  <li>Attachment contents (PDF, DOCX) are not indexed.</li>
+  <li>Snippets and highlights do not remove accents: <code>cafe</code> finds <code>café</code>, but does not highlight it.</li>
+  <li>Each <code>watch</code> sync walks the full store (about 1.1 s with a warm cache). This is a known shortcut. Change it to per-file updates only if it becomes slow.</li>
+  <li>Account names are not shown. Mailbox names do not include the account.</li>
+  <li><code>watch</code> under launchd is not yet tested over a full day with live mail.</li>
+</ul>
+<h3 id="next">Next steps (phase 2: semantic search)</h3>
+<p>Semantic search finds messages by meaning, not only by words. It uses embeddings: a vector of numbers for each message. The plan stores the vectors in the same SQLite file with <code>sqlite-vec</code>. The checklist is in <code>tasks/todo.md</code>.</p>
+
+<h2 id="embeddings">11. Embedding spike (Neural Engine and GPU)</h2>
+<p>A spike is a short experiment that answers one question. The question: can the Apple Neural Engine (ANE) or GPU make the embedding of all messages faster than the CPU?</p>
+<p>Setup: model <code>BAAI/bge-small-en-v1.5</code> (384 dimensions), input = subject plus the first 2,000 body characters, 512 messages from the index, fixed input shape (batch x sequence length in tokens). Parity is the cosine similarity against full-precision (fp32) output. Full details: <code>spikes/ane/RESULTS.md</code>.</p>
+
+<h3 id="spike-ort">Option 1: ONNX Runtime with the Core ML execution provider</h3>
+<table>
+  <tr><th>Backend</th><th class="num">Messages per second</th></tr>
+  <tr><td>CPU (ONNX Runtime)</td><td class="num">22.7</td></tr>
+  <tr><td>Core ML, CPU and Neural Engine</td><td class="num">16.6 - 16.9</td></tr>
+  <tr><td>Core ML, CPU and GPU</td><td class="num">16.6</td></tr>
+  <tr><td>Core ML, CPU only</td><td class="num">16.8</td></tr>
+</table>
+<p>Result: Core ML is slower. It splits the model into 38 parts, and the Neural Engine does almost no work.</p>
+
+<h3 id="spike-coreml">Option 3: one Core ML model (fp16), converted with coremltools</h3>
+<table>
+  <tr><th>Sequence x batch</th><th class="num">torch CPU</th><th class="num">Core ML CPU</th><th class="num">Core ML GPU</th><th class="num">Core ML ANE</th><th class="num">Core ML ALL</th></tr>
+  <tr><td>256 x 32</td><td class="num">138</td><td class="num">287</td><td class="num"><b>995</b></td><td class="num">291</td><td class="num">511</td></tr>
+  <tr><td>256 x 8</td><td class="num">123</td><td class="num">278</td><td class="num"><b>842</b></td><td class="num">297</td><td class="num">289</td></tr>
+  <tr><td>128 x 32</td><td class="num">307</td><td class="num">710</td><td class="num"><b>1,973</b></td><td class="num">814</td><td class="num">949</td></tr>
+  <tr><td>128 x 8</td><td class="num">240</td><td class="num">549</td><td class="num"><b>1,489</b></td><td class="num">869</td><td class="num">868</td></tr>
+</table>
+<p>Unit: messages per second, steady state. All Core ML runs have a minimum cosine of 0.9989 or higher against fp32.</p>
+<ul>
+  <li>The GPU is the fastest at every shape. All 39,000 messages take about 40 s at sequence length 256.</li>
+  <li>The Neural Engine is faster than the CPU only at sequence length 128. Its first load compiles the model (2 to 19 s).</li>
+  <li>Decision: use a converted Core ML model on the GPU for the first embedding run. Do not use the ONNX Runtime Core ML provider.</li>
+  <li>Not measured: power use (needs <code>sudo powermetrics</code>), and search quality at sequence length 128 versus 256.</li>
+</ul>
+<p>Run the spikes again:</p>
+<pre><code>cd spikes/ane &amp;&amp; cargo run --release -- 512 cpu,ane,gpu,all
+uv run --python 3.12 --with "coremltools&gt;=8.3" --with "torch==2.7.0" --with "transformers&lt;4.50" --with "numpy&lt;2.3" spikes/ane/coreml_spike.py 512 256 32</code></pre>
+<p>The Rust spike needs <code>spikes/ane/models/model.onnx</code> and <code>tokenizer.json</code> from the Hugging Face repository <code>BAAI/bge-small-en-v1.5</code>. The <code>models/</code> folder is not in Git.</p>
+
+<h2 id="reference">12. Reference</h2>
+<h3 id="ref-cli">Commands</h3>
+<table>
+  <tr><th>Command</th><th>Action</th></tr>
+  <tr><td><code>mailsearch index [--rebuild]</code></td><td>Sync the index with the Mail store. <code>--rebuild</code> deletes and makes the index again.</td></tr>
+  <tr><td><code>mailsearch watch</code></td><td>Sync, then sync again after each burst of file changes. Runs until stopped.</td></tr>
+  <tr><td><code>mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [-l N] [--sort rank|date]</code></td><td>Search. Give QUERY, <code>-r</code>, or both. <code>SINCE</code> is <code>YYYY-MM-DD</code> or <code>Nd</code>.</td></tr>
+  <tr><td><code>mailsearch show KEY</code></td><td>Print headers and body. KEY is a result number or a Message-ID.</td></tr>
+  <tr><td><code>mailsearch open KEY</code></td><td>Open the message in Mail.app.</td></tr>
+  <tr><td><code>mailsearch tui</code></td><td>Interactive search.</td></tr>
+  <tr><td><code>mailsearch mcp</code></td><td>MCP server on stdin/stdout.</td></tr>
+  <tr><td><code>mailsearch config init [--force]</code></td><td>Write the default config file. <code>--force</code> replaces an existing file.</td></tr>
+  <tr><td><code>mailsearch config show</code></td><td>Print the effective config as YAML.</td></tr>
+</table>
+<p>Global flags: <code>--config PATH</code>, <code>--json</code>, <code>--color auto|always|never</code>.</p>
+
+<h3 id="ref-exit">Exit codes</h3>
+<table>
+  <tr><th>Code</th><th>Meaning</th></tr>
+  <tr><td><code>0</code></td><td>Success. For <code>search</code>: one or more hits.</td></tr>
+  <tr><td><code>1</code></td><td><code>search</code> found no hits.</td></tr>
+  <tr><td><code>2</code></td><td>Error. The message starts with <code>error:</code> on stderr.</td></tr>
+</table>
+
+<h3 id="ref-json">JSON fields</h3>
+<table>
+  <tr><th>Field</th><th>Type</th><th>Content</th></tr>
+  <tr><td><code>id</code></td><td>integer</td><td>Row id in the index. Stable until a rebuild.</td></tr>
+  <tr><td><code>msgid</code></td><td>string</td><td>Message-ID without <code>&lt; &gt;</code>. Can be empty.</td></tr>
+  <tr><td><code>date</code></td><td>integer</td><td>Unix time in seconds. <code>0</code> if the message has no Date header.</td></tr>
+  <tr><td><code>from</code>, <code>to</code></td><td>string</td><td><code>Name &lt;address&gt;</code>, comma-separated</td></tr>
+  <tr><td><code>subject</code></td><td>string</td><td>Decoded subject</td></tr>
+  <tr><td><code>mailbox</code></td><td>string</td><td>Mailbox name, for example <code>[Gmail]/All Mail</code></td></tr>
+  <tr><td><code>snippet</code></td><td>string</td><td>About 120 characters around the first match</td></tr>
+  <tr><td><code>path</code></td><td>string</td><td>Absolute path of the <code>.emlx</code> file</td></tr>
+</table>
+<p><code>show --json</code> and the MCP tool <code>get_message</code> also return <code>cc</code> and <code>body</code>, and do not return <code>snippet</code>.</p>
+
+<h3 id="ref-mcp">MCP tools</h3>
+<table>
+  <tr><th>Tool</th><th>Arguments</th><th>Returns</th></tr>
+  <tr><td><code>search_mail</code></td><td><code>query</code>, <code>regex</code>, <code>field</code>, <code>since</code>, <code>limit</code>, <code>sort</code> (all optional; give <code>query</code> or <code>regex</code>)</td><td>JSON lines as in <a href="#ref-json">JSON fields</a>, or <code>no matches</code></td></tr>
+  <tr><td><code>get_message</code></td><td><code>id</code>: row id or Message-ID</td><td>One JSON object with the full body</td></tr>
+  <tr><td><code>open_in_mail</code></td><td><code>id</code>: row id or Message-ID</td><td><code>opened: SUBJECT</code></td></tr>
+</table>
+<p>Errors return a tool result with <code>isError: true</code> and the error text.</p>
+
+<h3 id="ref-schema">Database schema</h3>
+<pre><code>CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT);          -- k='tokenizer'
+CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
+                   mtime INTEGER NOT NULL, size INTEGER NOT NULL);
+CREATE VIRTUAL TABLE msgs USING fts5(
+    "from", "to", cc, subject, body,
+    date UNINDEXED, msgid UNINDEXED, mailbox UNINDEXED, path UNINDEXED,
+    tokenize='unicode61 remove_diacritics 2');           -- msgs.rowid = files.id</code></pre>
+<p>The database uses WAL mode (write-ahead log). Readers do not block the writer.</p>
+
+<h3 id="ref-files">Project files</h3>
+<table>
+  <tr><th>Path</th><th>Content</th></tr>
+  <tr><td><code>src/main.rs</code></td><td>CLI commands, output, <code>open</code></td></tr>
+  <tr><td><code>src/config.rs</code></td><td>YAML config, defaults, mailbox filter</td></tr>
+  <tr><td><code>src/emlx.rs</code></td><td><code>.emlx</code> parse, mailbox names</td></tr>
+  <tr><td><code>src/db.rs</code></td><td>Schema, writes, search, snippets, lookups</td></tr>
+  <tr><td><code>src/sync.rs</code></td><td>Full sync and <code>watch</code></td></tr>
+  <tr><td><code>src/tui.rs</code></td><td>TUI</td></tr>
+  <tr><td><code>src/mcp.rs</code></td><td>MCP server</td></tr>
+  <tr><td><code>config.example.yaml</code></td><td>All config keys with defaults</td></tr>
+  <tr><td><code>launchd/local.mailsearch.plist</code></td><td>launchd service template</td></tr>
+  <tr><td><code>tasks/todo.md</code></td><td>Status and phase 2 checklist</td></tr>
+  <tr><td><code>spikes/ane/</code></td><td>Embedding spike code and <code>RESULTS.md</code></td></tr>
+</table>
+
+<h3 id="ref-dev">Development</h3>
+<pre><code>cargo test                    # 37 unit tests
+cargo clippy --all-targets    # no warnings expected
+cargo build --release</code></pre>
+
+</body>
+</html>

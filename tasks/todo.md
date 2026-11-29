@@ -29,7 +29,11 @@
 
 - [ ] Spike: load `sqlite-vec` into bundled `rusqlite`; confirm KNN on 67k x 384 floats < 50 ms
 - [ ] Pick model (`bge-small-en-v1.5` via `fastembed`); measure embed throughput on this Mac
-- [ ] Neural Engine spike: run `fastembed` with the `ort` CoreML execution provider vs CPU on the same 40k messages; record docs/s and wall time for each
+- [x] Neural Engine spike, option 1 (ort CoreML EP vs CPU): CoreML loses, 16.8 vs 22.7 docs/s; graph splits into 38 partitions, ANE idle. See spikes/ane/RESULTS.md
+- [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~40 s for 39k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128
+- [ ] Rust: run the converted model via `objc2-core-ml` (CPU_AND_GPU for backfill); conversion stays offline (spikes/ane/coreml_spike.py)
+- [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
+- [ ] Choose seq 128 vs 256 by retrieval quality on ~20 known queries
   - Fixed input length (pad/truncate to 256 or 512 tokens): the ANE needs static shapes
   - Confirm ANE is actually used: `sudo powermetrics --samplers ane_power` during the run (CoreML EP silently falls back to CPU for unsupported ops)
   - Check vectors match CPU output (cosine > 0.99 on a sample) so the backend does not change results
