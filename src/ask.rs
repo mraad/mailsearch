@@ -214,15 +214,18 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         let (k, first) = if w == "most" && next == Some("recent") { (i + 2, true) } else { (i + 1, matches!(w, "last" | "latest" | "newest")) };
         if first {
             // "latest 3 messages" (count + mail word), else "last email" / "newest one" (count 1).
-            let n = low.get(k).and_then(|t| number(t)).filter(|n| *n > 0);
-            let found = match n {
-                Some(n) if mail_word(k + 1) => Some((n as usize, k + 2)),
-                _ if mail_word(k) => Some((1, k + 1)),
-                _ => None,
+            let noun_at = |start: usize| {
+                let noun = match low.get(start).map(String::as_str) {
+                    Some("sent" | "received") => start + 1,
+                    _ => start,
+                };
+                mail_word(noun).then_some(noun)
             };
-            if let Some((n, end)) = found {
+            let counted = low.get(k).and_then(|t| number(t)).filter(|n| *n > 0)
+                .and_then(|n| noun_at(k + 1).map(|noun| (n as usize, noun)));
+            if let Some((n, noun)) = counted.or_else(|| noun_at(k).map(|noun| (1, noun))) {
                 newest = Some(n);
-                i = end;
+                i = noun + 1;
                 continue;
             }
         }
@@ -562,6 +565,7 @@ mod tests {
         assert_eq!((a.fts.as_deref(), a.limit), (Some("from:Bob rent"), 3));
         assert_eq!(p("the most recent email from acme").limit, 1);
         assert_eq!(p("newest one from acme").limit, 1);
+        assert_eq!(p("latest two received messages from Bob").limit, 2);
         // "last" in time phrases is unchanged.
         let a = p("from acme last 3 days");
         assert_eq!((a.sort, a.limit, a.since.is_some()), (crate::config::Sort::Rank, 50, true));

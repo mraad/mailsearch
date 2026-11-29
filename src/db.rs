@@ -344,6 +344,10 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
         (Sort::Rank, true) => " ORDER BY rank, date DESC",
         _ => " ORDER BY date DESC",
     };
+    // The first row always survives Message-ID deduplication.
+    if q.limit == 1 {
+        sql += " LIMIT 1";
+    }
     let mut st = conn.prepare(&sql).map_err(|e| friendly(e, &fts))?;
     let mut rows = st.query(rusqlite::params_from_iter(args)).map_err(|e| friendly(e, &fts))?;
     // Mail keeps one file per mailbox copy (Gmail labels); show each Message-ID once.

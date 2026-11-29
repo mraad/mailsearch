@@ -125,6 +125,15 @@ fn spans(s: &str, hl: Option<&Regex>, base: Style) -> Line<'static> {
 }
 
 impl<'a> App<'a> {
+    fn clear_results(&mut self) {
+        self.pending = None;
+        self.hits.clear();
+        self.list.select(None);
+        self.hl = None;
+        self.preview = None;
+        self.scroll = 0;
+    }
+
     /// Hand the current query to the worker; results arrive in `poll_results`.
     fn search(&mut self) {
         self.dirty = None;
@@ -133,10 +142,8 @@ impl<'a> App<'a> {
         }
         let q = self.query.trim().to_string();
         if q.is_empty() {
-            self.pending = None;
-            self.hits.clear();
+            self.clear_results();
             self.status.clear();
-            self.hl = None;
             return;
         }
         let mut query = db::Query::new(&self.cfg.search);
@@ -149,9 +156,7 @@ impl<'a> App<'a> {
                 query = crate::ask::parse(&q, chrono::Local::now(), query);
                 let shown = crate::ask::explain(&query, "%Y-%m-%d");
                 if query.is_empty() {
-                    self.pending = None;
-                    self.hits.clear();
-                    self.hl = None;
+                    self.clear_results();
                     self.status = shown;
                     return;
                 }
@@ -202,7 +207,11 @@ impl<'a> App<'a> {
     }
 
     fn load_preview(&mut self) {
-        let Some(h) = self.selected() else { return };
+        let Some(h) = self.selected() else {
+            self.preview = None;
+            self.scroll = 0;
+            return;
+        };
         let id = h.id;
         if self.preview.as_ref().is_some_and(|p| p.0 == id) {
             return;
@@ -303,7 +312,10 @@ impl<'a> App<'a> {
 
     /// The query or mode changed: search after the debounce, or in ask mode wait for Enter.
     fn edited(&mut self) {
-        if self.mode == Mode::Ask {
+        if self.query.trim().is_empty() {
+            self.ask_edited = false;
+            self.search();
+        } else if self.mode == Mode::Ask {
             self.dirty = None;
             self.ask_edited = true;
             self.status = format!("{}: search", self.cfg.tui.keys.open);
@@ -481,7 +493,7 @@ mod tests {
         let cfg = Config { db_path: d.path().join("i.db").to_str().unwrap().into(), ..Config::default() };
         let c = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
         for (i, subj) in ["Invoice March", "Lunch plans"].iter().enumerate() {
-            let p = crate::emlx::Parsed { msgid: format!("{i}@x"), subject: subj.to_string(), body: "hello".into(), ..Default::default() };
+            let p = crate::emlx::Parsed { msgid: format!("{i}@x"), subject: subj.to_string(), date: i as i64 + 1, to: "Witt".into(), body: "hello".into(), ..Default::default() };
             db::upsert(&c, &format!("/{i}.emlx"), 1, 1, "INBOX", Some(&p)).unwrap();
         }
         let mut app = app_with_db(&cfg);
@@ -500,12 +512,20 @@ mod tests {
         assert_eq!(app.hits.len(), 1);
         assert_eq!(app.hits[0].subject, "Lunch plans", "older result must not overwrite newer");
 
-        app.query.clear();
-        app.search();
-        assert!(app.hits.is_empty() && app.pending.is_none());
+        app.load_preview();
+        assert!(app.preview.is_some());
+        app.list.select(None);
+        app.load_preview();
+        assert!(app.preview.is_none(), "a deselected result must clear the preview");
 
         app.mode = Mode::Ask;
-        app.hits.clear();
+        app.list.select(Some(0));
+        app.load_preview();
+        assert!(app.preview.is_some());
+        app.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(app.hits.is_empty() && app.pending.is_none());
+        assert!(app.list.selected().is_none() && app.preview.is_none());
+
         for ch in "the email about lunch".chars() {
             app.key(KeyCode::Char(ch), KeyModifiers::NONE);
         }
@@ -518,9 +538,18 @@ mod tests {
         assert!(app.status.starts_with("lunch · 1 hits"), "{}", app.status);
         assert!(!app.ask_edited, "a second Enter opens the message instead of searching again");
 
+        app.query = "Show last sent email to Witt".into();
+        app.search();
+        wait(&mut app);
+        assert_eq!(app.hits.len(), 1, "{}", app.status);
+        assert_eq!(app.hits[0].subject, "Lunch plans");
+
+        app.load_preview();
+        assert!(app.preview.is_some());
         app.query = "the email about".into();
         app.search();
         assert!(app.hits.is_empty() && app.pending.is_none());
+        assert!(app.list.selected().is_none() && app.preview.is_none());
         assert_eq!(app.status, "(nothing to search)");
     }
 
