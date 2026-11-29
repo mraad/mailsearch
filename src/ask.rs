@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(p("find messages mentioning \"tax refund\" or receipts").fts.as_deref(), Some("\"tax refund\" OR receipts"));
         assert_eq!(p("invoices not paid").fts.as_deref(), Some("invoices NOT paid"));
         assert_eq!(p("show me the budget, please!").fts.as_deref(), Some("budget"));
-        assert_eq!(p("anything from amazon yesterday").fts.as_deref(), Some("from:amazon"));
+        assert_eq!(p("anything from acme yesterday").fts.as_deref(), Some("from:acme"));
         assert_eq!(p("subject:invoice paid").fts.as_deref(), Some("subject:invoice paid"));
     }
 

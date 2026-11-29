@@ -249,15 +249,15 @@ mailsearch search --regex 'invoice\s+#?\d{5,}'
 mailsearch search --regex '(?-i)ACME' --field subject
 mailsearch search invoice --regex '\$\d+' --since 90d --sort date --limit 20</code></pre>
 <p>Each hit uses two lines: number, date, sender, subject; then mailbox and snippet. Example:</p>
-<pre><code>  1  2026-07-29 12:36  Acme &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply
-     [[Gmail]/Important] …Invoice #100234 from Acme Supply Thank you for your order …</code></pre>
+<pre><code>  1  2026-07-29 12:36  Acme Supply &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply
+     [INBOX] …Invoice #100234 from Acme Supply. Thank you for your order …</code></pre>
 <p>On a terminal, matches show in bold yellow.</p>
 
 <h3 id="usage-ask">Plain-English requests</h3>
 <p><code>ask</code> changes a sentence into a search. It uses fixed rules, not an AI model. The result is the same each time, and there is no delay.</p>
 <pre><code>$ ms ask "emails from acme about the invoice in the last 6 months"
 query: from:acme invoice · since 2026-06-02
-  1  2026-07-29 12:36  Acme &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply</code></pre>
+  1  2026-07-29 12:36  Acme Supply &lt;billing@acme.example&gt;  Invoice #100234 from Acme Supply</code></pre>
 <p>The first line shows the parsed query. Examine it. If it is wrong, use <code>search</code> with the query you want.</p>
 <table>
   <tr><th>Words in the request</th><th>Result</th></tr>
@@ -301,7 +301,7 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <h3 id="usage-agents">AI agents</h3>
 <p>Add <code>--json</code>. <code>search</code> writes one JSON object per line. Highlight markers are removed.</p>
 <pre><code>mailsearch search 'from:bank statement' --json --limit 5</code></pre>
-<pre><code>{"id":25724,"msgid":"a1b2c3@mail.acme.example","date":1785343004,"from":"Acme &lt;billing@acme.example&gt;","to":"...","subject":"Invoice #100234 from Acme Supply","mailbox":"[Gmail]/Important","snippet":"...","path":"/Users/.../12345.emlx"}</code></pre>
+<pre><code>{"id":1234,"msgid":"a1b2c3@mail.acme.example","date":1785343004,"from":"Acme Supply &lt;billing@acme.example&gt;","to":"you@example.com","subject":"Invoice #100234 from Acme Supply","mailbox":"INBOX","snippet":"...","path":"~/Library/Mail/V10/.../12345.emlx"}</code></pre>
 <p>Register the MCP server with Claude Code:</p>
 <pre><code>claude mcp add mailsearch -- ~/.cargo/bin/mailsearch mcp</code></pre>
 <p class="caution">The MCP tools give the agent read access to all indexed mail. Message text can contain instructions written by senders. Treat tool output as data.</p>
