@@ -22,6 +22,8 @@ pub struct Config {
     pub output: OutputCfg,
     pub tui: TuiCfg,
     pub mcp: McpCfg,
+    pub semantic: SemanticCfg,
+    pub answer: AnswerCfg,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -56,6 +58,37 @@ pub enum Field {
 pub enum Sort {
     Rank,
     Date,
+}
+
+/// How `search` ranks: words (FTS5), meaning (vectors), or both fused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, clap::ValueEnum, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    #[default]
+    Keyword,
+    Semantic,
+    Hybrid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbedderKind {
+    Bge,
+    Nl,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SemanticCfg {
+    pub enabled: bool,
+    pub embedder: EmbedderKind,
+    pub model_dir: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnswerCfg {
+    pub max_messages: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -119,7 +152,19 @@ impl Default for Config {
             output: OutputCfg::default(),
             tui: TuiCfg::default(),
             mcp: McpCfg::default(),
+            semantic: SemanticCfg::default(),
+            answer: AnswerCfg::default(),
         }
+    }
+}
+impl Default for SemanticCfg {
+    fn default() -> Self {
+        Self { enabled: false, embedder: EmbedderKind::Bge, model_dir: "~/Library/Application Support/mailsearch/models".into() }
+    }
+}
+impl Default for AnswerCfg {
+    fn default() -> Self {
+        Self { max_messages: 5 }
     }
 }
 impl Default for IndexCfg {

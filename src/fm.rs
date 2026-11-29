@@ -7,6 +7,7 @@ use std::ffi::{CStr, CString, c_char};
 #[cfg(fm)]
 unsafe extern "C" {
     fn fm_status() -> i32;
+    #[cfg(test)]
     fn fm_context_size() -> i64;
     fn fm_answer(instructions: *const c_char, prompt: *const c_char, ok: *mut i32) -> *mut c_char;
     fn fm_free(p: *mut c_char);
@@ -17,7 +18,7 @@ unsafe extern "C" {
 unsafe fn fm_status() -> i32 {
     9
 }
-#[cfg(not(fm))]
+#[cfg(all(not(fm), test))]
 unsafe fn fm_context_size() -> i64 {
     0
 }
@@ -60,7 +61,8 @@ pub fn status() -> Status {
     }
 }
 
-/// Context window of the on-device model, in tokens.
+/// Context window of the on-device model, in tokens (measured by the `fm_hello` spike).
+#[cfg(test)]
 pub fn context_size() -> i64 {
     // SAFETY: no arguments; reads a property.
     unsafe { fm_context_size() }

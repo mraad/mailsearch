@@ -2,7 +2,13 @@
 //! `Bge`: BAAI/bge-small-en-v1.5 converted to Core ML (scripts/convert_bge.py), run via objc2-core-ml
 //! on CPU and GPU, tokenized with the `tokenizers` crate. Nothing here touches the network.
 
+use crate::config::{Config, EmbedderKind, Mode};
+use crate::db::{self, KEY_SQL, Query};
+use crate::chunk;
 use anyhow::{Context, Result, bail, ensure};
+use rusqlite::Connection;
+use serde::Serialize;
+use std::time::Instant;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::AnyThread;
@@ -10,7 +16,8 @@ use objc2_core_ml::{
     MLComputeUnits, MLDictionaryFeatureProvider, MLFeatureProvider, MLFeatureValue, MLModel, MLModelConfiguration,
     MLMultiArray, MLMultiArrayDataType,
 };
-use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSRange, NSString, NSURL};
+use objc2_natural_language::{NLContextualEmbedding, NLLanguage, NLLanguageEnglish};
 use std::path::{Path, PathBuf};
 use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams};
 
@@ -20,10 +27,99 @@ pub trait Embedder {
     fn dim(&self) -> usize;
     /// One L2-normalized vector per text.
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>>;
+    /// Vector for a search query (some models expect a prefix on short queries).
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        Ok(self.embed(&[text.to_string()])?.remove(0))
+    }
 }
 
-pub fn default_model_dir() -> PathBuf {
-    crate::config::expand("~/Library/Application Support/mailsearch/models")
+/// The embedder named in the config. Loads local files only.
+pub fn load(cfg: &Config) -> Result<Box<dyn Embedder>> {
+    Ok(match cfg.semantic.embedder {
+        EmbedderKind::Bge => Box::new(Bge::load(&crate::config::expand(&cfg.semantic.model_dir), 32, 256)?),
+        EmbedderKind::Nl => Box::new(NlContextual::load()?),
+    })
+}
+
+/// Semantic/Hybrid: attach the query vector for `text` (Semantic also drops the FTS words).
+/// Keyword queries are left alone. The one place every front end turns text into a query vector.
+pub fn prepare(q: &mut Query, text: &str, embedder: &dyn Embedder) -> Result<()> {
+    if q.mode == Mode::Keyword {
+        return Ok(());
+    }
+    ensure!(!text.trim().is_empty(), "semantic search needs search text");
+    q.vector = Some(embedder.embed_query(text)?);
+    if q.mode == Mode::Semantic {
+        q.fts = None;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct EmbedStats {
+    pub messages: usize,
+    pub chunks: usize,
+    pub removed: usize,
+    pub seconds: f64,
+}
+
+/// Messages embedded per write transaction; an interrupted first run keeps finished batches.
+const EMBED_BATCH: usize = 64;
+
+/// Make the vectors match the index: drop chunks of messages that are gone, embed messages that
+/// have none. One key per message (see `db::KEY_SQL`), so label copies are embedded once.
+/// shortcut: a changed file with the same Message-ID keeps its old vectors (Mail rewrites flags,
+/// not bodies); re-embed on a content hash if that proves wrong.
+pub fn sync(conn: &mut Connection, embedder: &dyn Embedder, rebuild: bool, progress: bool) -> Result<EmbedStats> {
+    let t = Instant::now();
+    let mut st = EmbedStats::default();
+    let tx = conn.transaction()?;
+    db::ensure_vectors(&tx, embedder.id(), embedder.dim(), rebuild)?;
+    tx.execute_batch(&format!(
+        "CREATE TEMP TABLE IF NOT EXISTS live(key TEXT PRIMARY KEY); DELETE FROM live;
+         INSERT OR IGNORE INTO live SELECT {KEY_SQL} FROM msgs;"
+    ))?;
+    st.removed = tx.execute("DELETE FROM vecs WHERE rowid IN (SELECT id FROM chunks WHERE key NOT IN (SELECT key FROM live))", [])?;
+    tx.execute("DELETE FROM chunks WHERE key NOT IN (SELECT key FROM live)", [])?;
+    let todo: Vec<(String, i64)> = tx
+        .prepare(&format!("SELECT {KEY_SQL}, min(rowid) FROM msgs WHERE {KEY_SQL} NOT IN (SELECT key FROM chunks) GROUP BY 1"))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.commit()?;
+    for batch in todo.chunks(EMBED_BATCH) {
+        let mut texts = Vec::new();
+        let mut owners = Vec::new();
+        {
+            let mut q = conn.prepare_cached("SELECT subject, body FROM msgs WHERE rowid = ?")?;
+            for (key, rowid) in batch {
+                let (subject, body): (String, String) = q.query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                for (ord, text) in chunk::chunk(&subject, &body).into_iter().enumerate() {
+                    texts.push(text);
+                    owners.push((key, ord));
+                }
+            }
+        }
+        let vectors = embedder.embed(&texts)?;
+        let tx = conn.transaction()?;
+        for ((key, ord), v) in owners.iter().zip(&vectors) {
+            let id: i64 = tx
+                .prepare_cached("INSERT INTO chunks(key, ord) VALUES(?1, ?2) RETURNING id")?
+                .query_row(rusqlite::params![key, *ord as i64], |r| r.get(0))?;
+            let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+            tx.prepare_cached("INSERT INTO vecs(rowid, embedding) VALUES(?1, ?2)")?.execute(rusqlite::params![id, blob])?;
+        }
+        tx.commit()?;
+        st.messages += batch.len();
+        st.chunks += vectors.len();
+        if progress {
+            eprint!("\rembedded {}/{} messages", st.messages, todo.len());
+        }
+    }
+    if progress && !todo.is_empty() {
+        eprintln!();
+    }
+    st.seconds = t.elapsed().as_secs_f64();
+    Ok(st)
 }
 
 pub struct Bge {
@@ -109,6 +205,11 @@ impl Embedder for Bge {
         BGE_DIM
     }
 
+    /// bge-small's recommended instruction for short retrieval queries.
+    fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        Ok(self.embed(&[format!("Represent this sentence for searching relevant passages: {text}")])?.remove(0))
+    }
+
     fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
         let ids = self.token_ids(texts)?;
         let mut out = Vec::with_capacity(texts.len());
@@ -116,6 +217,73 @@ impl Embedder for Bge {
             out.extend(self.run_batch(batch)?);
         }
         Ok(out)
+    }
+}
+
+/// Apple's built-in English contextual embedding (NaturalLanguage framework), mean-pooled over
+/// tokens and L2-normalized. No conversion step; macOS must already have its assets.
+pub struct NlContextual {
+    model: Retained<NLContextualEmbedding>,
+    language: &'static NLLanguage,
+    dim: usize,
+}
+
+impl NlContextual {
+    pub fn load() -> Result<Self> {
+        // SAFETY: reading a framework constant and calling documented class methods.
+        unsafe {
+            let language = NLLanguageEnglish.context("NaturalLanguage has no English constant")?;
+            let model = NLContextualEmbedding::contextualEmbeddingWithLanguage(language)
+                .context("macOS has no English contextual embedding")?;
+            // Never call requestEmbeddingAssets: that downloads, and mailsearch stays offline.
+            ensure!(
+                model.hasAvailableAssets(),
+                "Apple's English embedding assets are not on this Mac; macOS downloads them on request (mailsearch never does). Use `semantic.embedder: bge` instead"
+            );
+            model.loadWithError().map_err(|e| anyhow::anyhow!("load Apple embedding: {}", e.localizedDescription()))?;
+            Ok(Self { dim: model.dimension(), model, language })
+        }
+    }
+
+    fn embed_one(&self, text: &str) -> Result<Vec<f32>> {
+        let s = NSString::from_str(text);
+        // SAFETY: the result object is valid; the block runs synchronously during the call.
+        unsafe {
+            let r = self
+                .model
+                .embeddingResultForString_language_error(&s, Some(self.language))
+                .map_err(|e| anyhow::anyhow!("Apple embedding: {}", e.localizedDescription()))?;
+            let sum = std::cell::RefCell::new(vec![0f32; self.dim]);
+            let tokens = std::cell::Cell::new(0usize);
+            let add = block2::StackBlock::new(|v: std::ptr::NonNull<NSArray<NSNumber>>, _range, _stop| {
+                let mut sum = sum.borrow_mut();
+                for (acc, x) in sum.iter_mut().zip(v.as_ref().iter()) {
+                    *acc += x.as_f32();
+                }
+                tokens.set(tokens.get() + 1);
+            });
+            r.enumerateTokenVectorsInRange_usingBlock(NSRange::new(0, s.length()), &add);
+            let mut v = sum.into_inner();
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            if tokens.get() > 0 && norm > 0.0 {
+                v.iter_mut().for_each(|x| *x /= norm); // mean then normalize == normalize the sum
+            }
+            Ok(v)
+        }
+    }
+}
+
+impl Embedder for NlContextual {
+    fn id(&self) -> &str {
+        "apple-nl-contextual-en"
+    }
+
+    fn dim(&self) -> usize {
+        self.dim
+    }
+
+    fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        texts.iter().map(|t| self.embed_one(t)).collect()
     }
 }
 
@@ -244,7 +412,7 @@ mod tests {
     #[test]
     #[ignore = "needs the converted model: uv run scripts/convert_bge.py, then cargo test --release bge_parity -- --ignored --nocapture"]
     fn bge_parity() {
-        let dir = default_model_dir();
+        let dir = crate::config::expand(&Config::default().semantic.model_dir);
         let r: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("reference.json")).unwrap()).unwrap();
         let texts: Vec<String> = serde_json::from_value(r["texts"].clone()).unwrap();
         let want_ids: Vec<Vec<u32>> = serde_json::from_value(r["input_ids"].clone()).unwrap();
@@ -277,7 +445,7 @@ mod tests {
             .filter_map(|r| r.ok())
             .filter_map(|(s, b)| crate::chunk::chunk(&s, &b).into_iter().next())
             .collect();
-        let bge = Bge::load(&default_model_dir(), 32, 256).unwrap();
+        let bge = Bge::load(&crate::config::expand(&Config::default().semantic.model_dir), 32, 256).unwrap();
         bge.embed(&texts[..32]).unwrap(); // warm up
         let t = std::time::Instant::now();
         let v = bge.embed(&texts).unwrap();
@@ -291,5 +459,183 @@ mod tests {
             bge.run_batch(b).unwrap();
         }
         println!("tokenize {tok:.2} s, model {:.2} s", t.elapsed().as_secs_f64());
+    }
+
+    /// Apple's built-in embedding: loads offline, gives distinct normalized vectors, and its speed.
+    #[test]
+    #[ignore = "needs Apple's embedding assets: cargo test --release nl_contextual -- --ignored --nocapture"]
+    fn nl_contextual() {
+        let t = std::time::Instant::now();
+        let nl = NlContextual::load().unwrap();
+        println!("load {:.2} s, dim {}, max seq {}", t.elapsed().as_secs_f64(), nl.dim(), unsafe { nl.model.maximumSequenceLength() });
+        let texts: Vec<String> = ["Invoice #100234 for $412.50 is due in 14 days.", "Your hotel booking in Chicago starts March 3.", "Payment for the Acme invoice was sent."]
+            .map(String::from).to_vec();
+        let v = nl.embed(&texts).unwrap();
+        assert!(v.iter().all(|x| x.len() == nl.dim() && (x.iter().map(|y| y * y).sum::<f32>().sqrt() - 1.0).abs() < 1e-3));
+        let (inv_pay, inv_hotel) = (cosine(&v[0], &v[2]), cosine(&v[0], &v[1]));
+        // Printed, not asserted: mean-pooled token vectors are not trained as sentence embeddings,
+        // and on this Mac they rank invoice~hotel above invoice~payment. Step 7 measures retrieval.
+        println!("invoice~payment {inv_pay:.3}, invoice~hotel {inv_hotel:.3}");
+        assert!(inv_pay != inv_hotel);
+        let many: Vec<String> = (0..256).map(|i| format!("{} message number {i}", texts[i % 3])).collect();
+        let t = std::time::Instant::now();
+        nl.embed(&many).unwrap();
+        println!("{:.0} texts/s", many.len() as f64 / t.elapsed().as_secs_f64());
+    }
+
+    /// Deterministic stand-in for a model: hashed word counts, L2-normalized.
+    struct WordHash;
+    impl Embedder for WordHash {
+        fn id(&self) -> &str {
+            "word-hash"
+        }
+        fn dim(&self) -> usize {
+            32
+        }
+        fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let mut v = [0f32; 32];
+                    for w in t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 2) {
+                        let h = w.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
+                        v[h as usize % 32] += 1.0;
+                    }
+                    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+                    v.iter().map(|x| x / n).collect()
+                })
+                .collect())
+        }
+    }
+
+    fn mail(conn: &Connection, path: &str, mailbox: &str, msgid: &str, subject: &str, body: &str) {
+        let p = crate::emlx::Parsed { msgid: msgid.into(), subject: subject.into(), body: body.into(), date: 1, ..Default::default() };
+        db::upsert(conn, path, 1, 1, mailbox, Some(&p)).unwrap();
+    }
+
+    fn semantic(conn: &Connection, text: &str, mode: Mode) -> Vec<db::Hit> {
+        let mut q = Query { fts: Some(text.into()), mode, ..Query::new(&crate::config::SearchCfg::default()) };
+        prepare(&mut q, text, &WordHash).unwrap();
+        db::search(conn, &q).unwrap()
+    }
+
+    #[test]
+    fn vectors_follow_messages() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = db::open_rw(&d.path().join("i.db"), &crate::config::IndexCfg::default().tokenizer, false).unwrap();
+        mail(&c, "/1", "INBOX", "hotel@x", "Hotel booking", "Your hotel room in Chicago is booked for March.");
+        mail(&c, "/1b", "[Gmail]/All Mail", "hotel@x", "Hotel booking", "Your hotel room in Chicago is booked for March.");
+        mail(&c, "/2", "INBOX", "inv@x", "Invoice", "Invoice 4711 payment due Friday.");
+        mail(&c, "/3", "INBOX", "", "Garden", "Tomatoes and roses need water.");
+
+        let st = sync(&mut c, &WordHash, false, false).unwrap();
+        assert_eq!(st.messages, 3, "label copy embedded once");
+        assert_eq!(sync(&mut c, &WordHash, false, false).unwrap().messages, 0, "second run is a no-op");
+
+        let hits = semantic(&c, "hotel room chicago", Mode::Semantic);
+        assert_eq!(hits[0].msgid, "hotel@x");
+        assert_eq!(hits.iter().filter(|h| h.msgid == "hotel@x").count(), 1, "one hit per message");
+        assert_eq!(hits[0].chunk, Some(0));
+
+        // Filters apply to semantic results.
+        let mut q = Query { mailbox: Some("[Gmail]/All Mail".into()), mode: Mode::Semantic, ..Query::new(&crate::config::SearchCfg::default()) };
+        prepare(&mut q, "invoice payment", &WordHash).unwrap();
+        assert!(db::search(&c, &q).unwrap().iter().all(|h| h.mailbox == "[Gmail]/All Mail"));
+
+        // Hybrid: the message found by both words and meaning ranks first.
+        assert_eq!(semantic(&c, "invoice", Mode::Hybrid)[0].msgid, "inv@x");
+
+        // A deleted message never matches, even before the next sync removes its vectors.
+        let id: i64 = c.query_row("SELECT id FROM files WHERE path = '/2'", [], |r| r.get(0)).unwrap();
+        db::delete_id(&c, id).unwrap();
+        assert!(semantic(&c, "invoice payment", Mode::Semantic).iter().all(|h| h.msgid != "inv@x"));
+        let st = sync(&mut c, &WordHash, false, false).unwrap();
+        assert!(st.removed > 0);
+        let left: i64 = c.query_row("SELECT count(*) FROM chunks WHERE key = 'inv@x'", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0);
+
+        // Another embedder cannot reuse these vectors without a rebuild.
+        assert!(db::ensure_vectors(&c, "other-model", 32, false).is_err());
+        assert!(db::ensure_vectors(&c, "other-model", 32, true).is_ok());
+    }
+
+    /// Step 7 retrieval eval on real mail, aggregates only (no mail text is printed).
+    /// Known-item search: the subject is the query, only the body is indexed, and the score is
+    /// where the message's own body ranks among 1,000 messages (best chunk per message).
+    /// Optional: `~/.config/mailsearch/eval.tsv` (query<TAB>Message-ID, private, outside the repo)
+    /// also scores keyword / semantic / hybrid search on the real index.
+    #[test]
+    #[ignore = "reads the real index and models: cargo test --release retrieval_eval -- --ignored --nocapture"]
+    fn retrieval_eval() {
+        let cfg = Config::default();
+        let conn = db::open_ro(&cfg.db_path()).unwrap();
+        let mut sample: Vec<(String, String)> = Vec::new(); // (subject, body)
+        let mut seen = std::collections::HashSet::new();
+        let mut st = conn.prepare("SELECT msgid, subject, body FROM msgs WHERE rowid % 37 = 0 ORDER BY rowid").unwrap();
+        let mut rows = st.query([]).unwrap();
+        while sample.len() < 1000 && let Some(r) = rows.next().unwrap() {
+            let (id, subject, body): (String, String, String) = (r.get(0).unwrap(), r.get(1).unwrap(), r.get(2).unwrap());
+            // Skip trivial cases: short subjects, short bodies, and bodies that repeat the subject.
+            let words = subject.split_whitespace().count();
+            if id.is_empty() || words < 4 || body.split_whitespace().count() < 60 || body.to_lowercase().contains(&subject.to_lowercase()) {
+                continue;
+            }
+            if seen.insert(id) {
+                sample.push((subject, body));
+            }
+        }
+        println!("sample: {} messages", sample.len());
+        let corpus: Vec<(usize, String)> = sample
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (_, b))| chunk::chunk("", b).into_iter().map(move |c| (i, c.trim_start_matches('\n').to_string())))
+            .collect();
+        type Loader<'a> = Box<dyn Fn() -> Result<Box<dyn Embedder>> + 'a>;
+        let models: Vec<(&str, Loader)> = vec![
+            ("bge-small seq 256", Box::new(|| Ok(Box::new(Bge::load(&crate::config::expand(&cfg.semantic.model_dir), 32, 256)?) as Box<dyn Embedder>))),
+            ("bge-small seq 128", Box::new(|| Ok(Box::new(Bge::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/spikes/ane/models")), 32, 128)?) as Box<dyn Embedder>))),
+            ("Apple NLContextualEmbedding", Box::new(|| Ok(Box::new(NlContextual::load()?) as Box<dyn Embedder>))),
+        ];
+        println!("| model | recall@1 | recall@10 | MRR | embed time |");
+        for (name, load) in models {
+            let Ok(e) = load() else {
+                println!("| {name} | not available | | | |");
+                continue;
+            };
+            let t = Instant::now();
+            let texts: Vec<String> = corpus.iter().map(|(_, c)| c.clone()).collect();
+            let cv = e.embed(&texts).unwrap();
+            let qv: Vec<Vec<f32>> = sample.iter().map(|(s, _)| e.embed_query(s).unwrap()).collect();
+            let secs = t.elapsed().as_secs_f64();
+            let (mut r1, mut r10, mut mrr) = (0.0, 0.0, 0.0);
+            for (qi, q) in qv.iter().enumerate() {
+                let mut best = vec![f32::MIN; sample.len()];
+                for ((owner, _), v) in corpus.iter().zip(&cv) {
+                    let sim: f32 = q.iter().zip(v).map(|(a, b)| a * b).sum();
+                    best[*owner] = best[*owner].max(sim);
+                }
+                let rank = best.iter().filter(|&&x| x > best[qi]).count() + 1;
+                r1 += f64::from(rank == 1);
+                r10 += f64::from(rank <= 10);
+                mrr += 1.0 / rank as f64;
+            }
+            let n = sample.len() as f64;
+            println!("| {name} | {:.3} | {:.3} | {:.3} | {secs:.1} s |", r1 / n, r10 / n, mrr / n);
+        }
+
+        let Ok(tsv) = std::fs::read_to_string(crate::config::expand("~/.config/mailsearch/eval.tsv")) else { return };
+        let e = load(&cfg).unwrap();
+        let pairs: Vec<(&str, &str)> = tsv.lines().filter_map(|l| l.split_once('\t')).collect();
+        println!("your queries: {}", pairs.len());
+        for mode in [Mode::Keyword, Mode::Semantic, Mode::Hybrid] {
+            let mut hits10 = 0;
+            for (text, want) in &pairs {
+                let mut q = Query { fts: Some(text.to_string()), mode, limit: 10, ..Query::new(&cfg.search) };
+                prepare(&mut q, text, &*e).unwrap();
+                let found = db::search(&conn, &q).map(|h| h.iter().any(|h| h.msgid == want.trim_matches(['<', '>']))).unwrap_or(false);
+                hits10 += usize::from(found);
+            }
+            println!("{mode:?}: {hits10}/{} found in the top 10", pairs.len());
+        }
     }
 }

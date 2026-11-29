@@ -1,8 +1,8 @@
 //! SQLite store: `files` (sync state) + `msgs` (FTS5, rowid = files.id).
 
-use crate::config::{Field, SearchCfg, Sort};
+use crate::config::{Field, Mode, SearchCfg, Sort};
 use crate::emlx::Parsed;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use regex::{Regex, RegexBuilder};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -37,7 +37,8 @@ pub fn open_rw(path: &Path, tokenizer: &str, rebuild: bool) -> Result<Connection
     register_regexp(&conn)?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if rebuild {
-        tx.execute_batch("DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta;")?;
+        // Vectors go too: `#rowid` keys of messages without a Message-ID would point at new rows.
+        tx.execute_batch("DROP TABLE IF EXISTS msgs; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS vecs; DROP TABLE IF EXISTS chunks;")?;
     }
     let tok_sql = tokenizer.replace('\'', "''");
     tx.execute_batch(&format!(
@@ -162,12 +163,16 @@ pub struct Query {
     pub hours: Option<(u8, u8)>,
     pub limit: usize,
     pub sort: Sort,
+    /// Keyword (FTS5/regex), Semantic (vectors) or Hybrid (both, fused).
+    pub mode: Mode,
+    /// Query embedding for Semantic/Hybrid; set by `embed::prepare`.
+    pub vector: Option<Vec<f32>>,
 }
 
 impl Query {
     /// Empty query with field/limit/sort defaults from config; callers set what they were given.
     pub fn new(cfg: &SearchCfg) -> Self {
-        Self { fts: None, regex: None, field: cfg.default_field, mailbox: None, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
+        Self { fts: None, regex: None, field: cfg.default_field, mailbox: None, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort, mode: Mode::Keyword, vector: None }
     }
 
     /// Words, regex, mailbox, date, weekday or hour filter: what the request itself asked for.
@@ -179,7 +184,8 @@ impl Query {
             && self.since.is_none()
             && self.until.is_none()
             && self.weekday.is_none()
-            && self.hours.is_none())
+            && self.hours.is_none()
+            && self.vector.is_none())
     }
 
     /// Nothing to run. A newest-first sort alone is a query: it is bounded by `limit`.
@@ -221,6 +227,9 @@ pub struct Hit {
     #[serde(serialize_with = "ser_plain")]
     pub snippet: String,
     pub path: String,
+    /// Semantic/Hybrid: index of the best-matching chunk (`chunk::chunk`), for answer sources.
+    #[serde(skip)]
+    pub chunk: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -341,47 +350,71 @@ fn regex_snippet(re: Option<&Regex>, text: &str, width: usize) -> String {
     )
 }
 
+/// Mailbox, date, weekday and hour filters (and the regex) as SQL on `msgs`.
+fn push_filters(q: &Query, sql: &mut String, args: &mut Vec<rusqlite::types::Value>) {
+    if let Some(r) = q.regex.as_deref().filter(|s| !s.is_empty()) {
+        *sql += &format!(" AND regexp(?, {})", field_expr(q.field));
+        args.push(r.to_string().into());
+    }
+    if let Some(mailbox) = q.mailbox.as_deref().filter(|s| !s.trim().is_empty()) {
+        *sql += " AND mailbox = ?";
+        args.push(mailbox.to_string().into());
+    }
+    if let Some(s) = q.since {
+        *sql += " AND date >= ?";
+        args.push(s.into());
+    }
+    if let Some(u) = q.until {
+        *sql += " AND date < ?";
+        args.push(u.into());
+    }
+    // Recurring filters on local time; date 0 means "no Date header", so it never matches.
+    if let Some(w) = q.weekday {
+        *sql += " AND date > 0 AND CAST(strftime('%w', date, 'unixepoch', 'localtime') AS INTEGER) = ?";
+        args.push(i64::from(w).into());
+    }
+    if let Some((a, b)) = q.hours {
+        *sql += " AND date > 0 AND CAST(strftime('%H', date, 'unixepoch', 'localtime') AS INTEGER) BETWEEN ? AND ?";
+        args.push(i64::from(a).into());
+        args.push((i64::from(b) - 1).into());
+    }
+}
+
+const HIT_COLS: &str = "rowid, msgid, date, \"from\", \"to\", subject, mailbox, path";
+
+fn map_hit(r: &rusqlite::Row) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        id: r.get(0)?,
+        msgid: r.get(1)?,
+        date: r.get(2)?,
+        from: r.get(3)?,
+        to: r.get(4)?,
+        subject: r.get(5)?,
+        mailbox: r.get(6)?,
+        path: r.get(7)?,
+        snippet: String::new(),
+        chunk: None,
+    })
+}
+
 pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     let fts = q.fts.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(normalize_fts);
-    let regex = q.regex.as_deref().filter(|s| !s.is_empty());
     if q.is_empty() {
         bail!("empty query");
     }
-    let re = regex.map(build_regex).transpose()?;
+    let re = q.regex.as_deref().filter(|s| !s.is_empty()).map(build_regex).transpose()?;
+    if q.mode != Mode::Keyword {
+        return search_vectors(conn, q, fts, re);
+    }
     // Snippets are built afterwards in Rust for the kept hits only. FTS5 snippet() costs ~0.2 s
     // per row for short prefixes (`a*` expands to thousands of terms): 50 hits took ~10 s.
-    let mut sql = "SELECT rowid, msgid, date, \"from\", \"to\", subject, mailbox, path FROM msgs WHERE 1".to_string();
+    let mut sql = format!("SELECT {HIT_COLS} FROM msgs WHERE 1");
     let mut args: Vec<rusqlite::types::Value> = vec![];
     if let Some(f) = &fts {
         sql += " AND msgs MATCH ?";
         args.push(f.clone().into());
     }
-    if let Some(r) = regex {
-        sql += &format!(" AND regexp(?, {})", field_expr(q.field));
-        args.push(r.to_string().into());
-    }
-    if let Some(mailbox) = q.mailbox.as_deref().filter(|s| !s.trim().is_empty()) {
-        sql += " AND mailbox = ?";
-        args.push(mailbox.to_string().into());
-    }
-    if let Some(s) = q.since {
-        sql += " AND date >= ?";
-        args.push(s.into());
-    }
-    if let Some(u) = q.until {
-        sql += " AND date < ?";
-        args.push(u.into());
-    }
-    // Recurring filters on local time; date 0 means "no Date header", so it never matches.
-    if let Some(w) = q.weekday {
-        sql += " AND date > 0 AND CAST(strftime('%w', date, 'unixepoch', 'localtime') AS INTEGER) = ?";
-        args.push(i64::from(w).into());
-    }
-    if let Some((a, b)) = q.hours {
-        sql += " AND date > 0 AND CAST(strftime('%H', date, 'unixepoch', 'localtime') AS INTEGER) BETWEEN ? AND ?";
-        args.push(i64::from(a).into());
-        args.push((i64::from(b) - 1).into());
-    }
+    push_filters(q, &mut sql, &mut args);
     sql += match (q.sort, fts.is_some()) {
         (Sort::Rank, true) => " ORDER BY rank, date DESC",
         _ => " ORDER BY date DESC",
@@ -398,21 +431,11 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
     while hits.len() < q.limit
         && let Some(r) = rows.next().map_err(|e| friendly(e, &fts))?
     {
-        let msgid: String = r.get(1)?;
-        if !msgid.is_empty() && !seen.insert(msgid.clone()) {
+        let h = map_hit(r)?;
+        if !h.msgid.is_empty() && !seen.insert(h.msgid.clone()) {
             continue;
         }
-        hits.push(Hit {
-            id: r.get(0)?,
-            msgid,
-            date: r.get(2)?,
-            from: r.get(3)?,
-            to: r.get(4)?,
-            subject: r.get(5)?,
-            mailbox: r.get(6)?,
-            path: r.get(7)?,
-            snippet: String::new(),
-        });
+        hits.push(h);
     }
     drop(rows);
     // User regex wins; otherwise highlight the FTS terms in subject + body.
@@ -426,6 +449,117 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
         h.snippet = regex_snippet(hl.as_ref(), &raw, 120);
     }
     Ok(hits)
+}
+
+/// Message key for vectors: the Message-ID, or `#rowid` when it is empty. Gmail-label copies of
+/// one message share a key, so each message is embedded once.
+pub const KEY_SQL: &str = "(CASE WHEN msgid <> '' THEN msgid ELSE '#' || rowid END)";
+
+/// Reciprocal rank fusion constant (Cormack et al.): dampens the weight of the very top ranks.
+const RRF_K: f64 = 60.0;
+
+/// Semantic: nearest chunks -> best chunk per message. Hybrid: that list fused with the FTS5 list
+/// by reciprocal rank. Filters apply to both lists; vectors of deleted mail never match a row.
+/// shortcut: KNN runs before the filters, so tight filters can return fewer hits than `limit`;
+/// move filters into vec0 metadata columns if that bites.
+fn search_vectors(conn: &Connection, q: &Query, fts: Option<String>, re: Option<Regex>) -> Result<Vec<Hit>> {
+    let v = q.vector.as_deref().context("semantic search needs a query vector")?;
+    let dim: Option<String> = conn.query_row("SELECT v FROM meta WHERE k = 'dim'", [], |r| r.get(0)).optional()?;
+    let dim: usize = dim.context("no vectors in the index (run `mailsearch embed`)")?.parse()?;
+    ensure!(v.len() == dim, "query vector has {} numbers, the index has {dim} (embedder changed? run `mailsearch embed --rebuild`)", v.len());
+    let k = (q.limit * 8).clamp(200, 4096) as i64;
+    // key -> (rank, best chunk) from the vector list; first row per key is its nearest chunk.
+    let mut vec_rank: HashMap<String, (usize, usize)> = HashMap::new();
+    {
+        let blob: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut st = conn.prepare(
+            "SELECT c.key, c.ord FROM (SELECT rowid, distance FROM vecs WHERE embedding MATCH ?1 AND k = ?2) v
+             JOIN chunks c ON c.id = v.rowid ORDER BY v.distance",
+        )?;
+        let mut rows = st.query(params![blob, k])?;
+        while let Some(r) = rows.next()? {
+            let (key, ord): (String, i64) = (r.get(0)?, r.get(1)?);
+            let ord = ord as usize;
+            let n = vec_rank.len();
+            vec_rank.entry(key).or_insert((n, ord));
+        }
+    }
+    let mut score: HashMap<String, f64> = HashMap::new();
+    for (key, (rank, _)) in &vec_rank {
+        let s = if q.mode == Mode::Hybrid { 1.0 / (RRF_K + *rank as f64 + 1.0) } else { -(*rank as f64) };
+        score.insert(key.clone(), s);
+    }
+    if q.mode == Mode::Hybrid
+        && let Some(f) = &fts
+    {
+        let mut sql = format!("SELECT {KEY_SQL} FROM msgs WHERE msgs MATCH ?");
+        let mut args: Vec<rusqlite::types::Value> = vec![f.clone().into()];
+        push_filters(q, &mut sql, &mut args);
+        sql += &format!(" ORDER BY rank LIMIT {k}");
+        let mut st = conn.prepare(&sql).map_err(|e| friendly(e, &fts))?;
+        let keys = st.query_map(rusqlite::params_from_iter(args), |r| r.get::<_, String>(0)).map_err(|e| friendly(e, &fts))?;
+        let mut seen = HashSet::new();
+        for key in keys {
+            let key = key?;
+            if seen.insert(key.clone()) {
+                *score.entry(key).or_insert(0.0) += 1.0 / (RRF_K + seen.len() as f64);
+            }
+        }
+    }
+    // One row per key that passes the filters (lowest rowid when a message has several copies).
+    let keys: Vec<&String> = score.keys().collect();
+    let mut sql = format!("SELECT {HIT_COLS}, {KEY_SQL} FROM msgs WHERE {KEY_SQL} IN (SELECT value FROM json_each(?))");
+    let mut args: Vec<rusqlite::types::Value> = vec![serde_json::to_string(&keys)?.into()];
+    push_filters(q, &mut sql, &mut args);
+    sql += " ORDER BY rowid";
+    let mut st = conn.prepare(&sql)?;
+    let mut rows = st.query(rusqlite::params_from_iter(args))?;
+    let mut found: HashMap<String, Hit> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let key: String = r.get(8)?;
+        if let std::collections::hash_map::Entry::Vacant(slot) = found.entry(key) {
+            let mut h = map_hit(r)?;
+            h.chunk = vec_rank.get(slot.key()).map(|&(_, ord)| ord);
+            slot.insert(h);
+        }
+    }
+    drop(rows);
+    let mut ranked: Vec<(f64, Hit)> = found.into_iter().map(|(key, h)| (score[&key], h)).collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.date.cmp(&a.1.date)));
+    let mut hits: Vec<Hit> = ranked.into_iter().take(q.limit).map(|(_, h)| h).collect();
+    // Snippet from the best chunk (subject line dropped), else the body; highlight words if any.
+    let hl = re.or_else(|| q.fts.as_deref().and_then(terms_regex));
+    let mut st = conn.prepare("SELECT subject, body FROM msgs WHERE rowid = ?")?;
+    for h in &mut hits {
+        let (subject, body): (String, String) = st.query_row([h.id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let text = match h.chunk.and_then(|i| crate::chunk::chunk(&subject, &body).into_iter().nth(i)) {
+            Some(c) => c.split_once('\n').map_or(c.clone(), |(_, rest)| rest.to_string()),
+            None => body,
+        };
+        h.snippet = regex_snippet(hl.as_ref(), &text, 120);
+    }
+    Ok(hits)
+}
+
+/// Create the vector tables for `embedder` with `dim` numbers per vector. Vectors from another
+/// embedder are not comparable: that needs `rebuild` (`mailsearch embed --rebuild`).
+pub fn ensure_vectors(conn: &Connection, embedder: &str, dim: usize, rebuild: bool) -> Result<()> {
+    if rebuild {
+        conn.execute_batch("DROP TABLE IF EXISTS vecs; DROP TABLE IF EXISTS chunks; DELETE FROM meta WHERE k IN ('embedder', 'dim');")?;
+    }
+    let stored: Option<String> = conn.query_row("SELECT v FROM meta WHERE k = 'embedder'", [], |r| r.get(0)).optional()?;
+    match stored {
+        Some(s) if s == embedder => return Ok(()),
+        Some(s) => bail!("index has vectors from {s:?} but config says {embedder:?}; run `mailsearch embed --rebuild`"),
+        None => {}
+    }
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS chunks(id INTEGER PRIMARY KEY, key TEXT NOT NULL, ord INTEGER NOT NULL);
+         CREATE INDEX IF NOT EXISTS chunks_key ON chunks(key);
+         CREATE VIRTUAL TABLE IF NOT EXISTS vecs USING vec0(embedding float[{dim}]);"
+    ))?;
+    conn.execute("INSERT INTO meta VALUES('embedder', ?1), ('dim', ?2)", params![embedder, dim.to_string()])?;
+    Ok(())
 }
 
 fn friendly(e: rusqlite::Error, fts: &Option<String>) -> anyhow::Error {

@@ -1,7 +1,7 @@
 //! Interactive search: query box, result list, message preview. Search-as-you-type; searches run on
 //! a worker thread so key handling never waits on SQLite.
 
-use crate::config::Config;
+use crate::config::{Config, Mode as SearchMode};
 use crate::db::{self, HL_END, HL_START};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -11,7 +11,6 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use regex::Regex;
-use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -21,29 +20,52 @@ enum Mode {
     Regex,
     /// Plain-English request, parsed by `ask::parse`. Searches on Enter, not while typing.
     Ask,
+    /// By meaning (vectors). Searches on Enter. Only offered when `semantic.enabled`.
+    Semantic,
 }
+
+impl Mode {
+    /// Modes that search on Enter instead of while typing.
+    fn on_enter(self) -> bool {
+        matches!(self, Mode::Ask | Mode::Semantic)
+    }
+}
+
+/// A search request: the query, and for semantic mode the text to embed on the worker.
+type Request = (u64, db::Query, Option<String>);
 
 /// Search worker with its own read-only connection. Only the newest request runs; a new request
 /// interrupts the one in flight (a one-letter prefix can take ~0.5 s to rank).
 struct Searcher {
-    tx: mpsc::Sender<(u64, db::Query)>,
+    tx: mpsc::Sender<Request>,
     rx: mpsc::Receiver<(u64, Result<Vec<db::Hit>>, Duration)>,
     interrupt: rusqlite::InterruptHandle,
 }
 
 impl Searcher {
-    fn spawn(db_path: &Path) -> Result<Self> {
-        let conn = db::open_ro(db_path)?;
+    fn spawn(cfg: &Config) -> Result<Self> {
+        let conn = db::open_ro(&cfg.db_path())?;
         let interrupt = conn.get_interrupt_handle();
-        let (tx, req_rx) = mpsc::channel::<(u64, db::Query)>();
+        let (tx, req_rx) = mpsc::channel::<Request>();
         let (res_tx, rx) = mpsc::channel();
+        let cfg = cfg.clone();
         std::thread::spawn(move || {
+            // Loaded on the first semantic search and kept (Core ML model load ~0.35 s).
+            let mut embedder: Option<Box<dyn crate::embed::Embedder>> = None;
             while let Ok(mut req) = req_rx.recv() {
                 while let Ok(newer) = req_rx.try_recv() {
                     req = newer;
                 }
                 let t = Instant::now();
-                let res = db::search(&conn, &req.1);
+                let res = (|| {
+                    if let Some(text) = &req.2 {
+                        if embedder.is_none() {
+                            embedder = Some(crate::embed::load(&cfg)?);
+                        }
+                        crate::embed::prepare(&mut req.1, text, &**embedder.as_ref().unwrap())?;
+                    }
+                    db::search(&conn, &req.1)
+                })();
                 if res_tx.send((req.0, res, t.elapsed())).is_err() {
                     break;
                 }
@@ -59,6 +81,8 @@ struct Pending {
     query: db::Query,
     /// Ask mode: the parsed query shown in the status line.
     label: Option<String>,
+    /// Semantic mode: text the worker turns into the query vector.
+    embed_text: Option<String>,
 }
 
 struct App<'a> {
@@ -80,6 +104,9 @@ struct App<'a> {
     preview: Option<(i64, Option<db::Message>, Text<'static>)>,
     scroll: u16,
     keys: [KeyCode; 3], // open, toggle_mode, quit
+    /// Ctrl-A: the on-device model's answer, shown in the preview pane until the next move or search.
+    answer: Option<Text<'static>>,
+    answer_rx: Option<mpsc::Receiver<Result<String>>>,
 }
 
 fn parse_key(s: &str) -> Result<KeyCode> {
@@ -138,6 +165,7 @@ impl<'a> App<'a> {
     /// Hand the current query to the worker; results arrive in `poll_results`.
     fn search(&mut self) {
         self.dirty = None;
+        self.answer = None;
         if self.pending.is_some() {
             self.searcher.interrupt.interrupt();
         }
@@ -149,6 +177,7 @@ impl<'a> App<'a> {
         }
         let mut query = db::Query::new(&self.cfg.search);
         let mut label = None;
+        let mut embed_text = None;
         match self.mode {
             Mode::Fts => query.fts = Some(prefix_last(&q)),
             Mode::Regex => query.regex = Some(q),
@@ -164,14 +193,19 @@ impl<'a> App<'a> {
                 };
                 label = Some(crate::ask::explain(&query, "%Y-%m-%d"));
             }
+            Mode::Semantic => {
+                query.mode = SearchMode::Semantic;
+                embed_text = Some(q);
+                label = Some("by meaning".into());
+            }
         }
-        self.send(Pending { id: 0, query, label });
+        self.send(Pending { id: 0, query, label, embed_text });
     }
 
     fn send(&mut self, mut p: Pending) {
         self.next_id += 1;
         p.id = self.next_id;
-        if self.searcher.tx.send((p.id, p.query.clone())).is_err() {
+        if self.searcher.tx.send((p.id, p.query.clone(), p.embed_text.clone())).is_err() {
             self.status = "search worker stopped".into();
             return;
         }
@@ -201,6 +235,50 @@ impl<'a> App<'a> {
                 // Keep old results while the user is mid-way through a query.
                 Err(e) => self.status = format!("{e:#}"),
             }
+        }
+    }
+
+    /// Ctrl-A: give the top results to the on-device model on a background thread.
+    fn ask_model(&mut self) {
+        if self.hits.is_empty() || self.query.trim().is_empty() {
+            self.status = "search first, then Ctrl-A asks the on-device model about the results".into();
+            return;
+        }
+        let s = crate::fm::status();
+        if s != crate::fm::Status::Available {
+            self.status = format!("answer unavailable: {s}");
+            return;
+        }
+        let top = &self.hits[..self.hits.len().min(self.cfg.answer.max_messages)];
+        let sources = match crate::answer::sources(&self.conn, top) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status = format!("{e:#}");
+                return;
+            }
+        };
+        let prompt = crate::answer::prompt(self.query.trim(), &sources);
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::fm::answer(crate::answer::INSTRUCTIONS, &prompt));
+        });
+        self.answer_rx = Some(rx);
+        self.status = "asking the on-device model…".into();
+    }
+
+    fn poll_answer(&mut self) {
+        let Some(rx) = &self.answer_rx else { return };
+        let Ok(res) = rx.try_recv() else { return };
+        self.answer_rx = None;
+        match res {
+            Ok(a) => {
+                let n = self.hits.len().min(self.cfg.answer.max_messages);
+                let mut lines = vec![Line::styled(format!("Answer from the on-device model (sources: results 1-{n})"), Style::new().dim()), Line::default()];
+                lines.extend(a.lines().map(|l| Line::from(l.to_string())));
+                self.answer = Some(Text::from(lines));
+                self.status = "answer ready · ↑↓ returns to the preview".into();
+            }
+            Err(e) => self.status = format!("{e:#}"),
         }
     }
 
@@ -259,6 +337,7 @@ impl<'a> App<'a> {
             Mode::Fts => " Search ",
             Mode::Regex => " Regex ",
             Mode::Ask => " Ask ",
+            Mode::Semantic => " Semantic ",
         };
         let index_status = match self.index_status {
             Some((Some(ts), total)) => {
@@ -307,14 +386,17 @@ impl<'a> App<'a> {
 
         if let Some(area) = prev_area {
             self.load_preview();
-            let text = self.preview.as_ref().map(|p| p.2.clone()).unwrap_or_default();
+            let text = match &self.answer {
+                Some(a) => a.clone(),
+                None => self.preview.as_ref().map(|p| p.2.clone()).unwrap_or_default(),
+            };
             let p = Paragraph::new(text).wrap(Wrap { trim: false }).scroll((self.scroll, 0)).block(Block::bordered().title(" Preview "));
             f.render_widget(p, area);
         }
         let k = &self.cfg.tui.keys;
         f.render_widget(
             Line::from(format!(
-                " {}: open in Mail (ask: search first)  {}: search/regex/ask  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  {}: quit",
+                " {}: open in Mail (ask/semantic: search first)  {}: change mode  ↑↓: select  PgUp/PgDn: scroll  Ctrl-A: answer  Ctrl-U: clear  {}: quit",
                 k.open, k.toggle_mode, k.quit
             ))
             .dim(),
@@ -326,6 +408,7 @@ impl<'a> App<'a> {
         if self.hits.is_empty() {
             return;
         }
+        self.answer = None;
         let i = self.list.selected().unwrap_or(0) as isize + d;
         self.list.select(Some(i.clamp(0, self.hits.len() as isize - 1) as usize));
         self.scroll = 0;
@@ -336,7 +419,7 @@ impl<'a> App<'a> {
         if self.query.trim().is_empty() {
             self.ask_edited = false;
             self.search();
-        } else if self.mode == Mode::Ask {
+        } else if self.mode.on_enter() {
             self.dirty = None;
             self.ask_edited = true;
             self.status = format!("{}: search", self.cfg.tui.keys.open);
@@ -352,7 +435,7 @@ impl<'a> App<'a> {
         match code {
             KeyCode::Char('c') if ctrl => return false,
             c if c == quit => return false,
-            c if c == open && self.mode == Mode::Ask && self.ask_edited => {
+            c if c == open && self.mode.on_enter() && self.ask_edited => {
                 self.ask_edited = false;
                 self.search();
             }
@@ -368,7 +451,8 @@ impl<'a> App<'a> {
                 self.mode = match self.mode {
                     Mode::Fts => Mode::Regex,
                     Mode::Regex => Mode::Ask,
-                    Mode::Ask => Mode::Fts,
+                    Mode::Ask if self.cfg.semantic.enabled => Mode::Semantic,
+                    Mode::Ask | Mode::Semantic => Mode::Fts,
                 };
                 self.edited();
             }
@@ -376,6 +460,7 @@ impl<'a> App<'a> {
             KeyCode::Down => self.step(1),
             KeyCode::PageDown => self.scroll = self.scroll.saturating_add(10),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::Char('a') if ctrl => self.ask_model(),
             KeyCode::Char('u') if ctrl => {
                 self.query.clear();
                 self.edited();
@@ -425,6 +510,7 @@ fn event_loop(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let mut refresh_at = Instant::now();
     loop {
         app.poll_results();
+        app.poll_answer();
         if Instant::now() >= refresh_at {
             if app.refresh_index_status().is_err() {
                 app.index_status = None;
@@ -439,8 +525,8 @@ fn event_loop(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         if let Some(t) = app.dirty {
             wait = wait.min(debounce.saturating_sub(t.elapsed()));
         }
-        if app.pending.is_some() {
-            wait = wait.min(Duration::from_millis(20)); // check for the worker's result
+        if app.pending.is_some() || app.answer_rx.is_some() {
+            wait = wait.min(Duration::from_millis(20)); // check for the worker's or the model's result
         }
         if event::poll(wait)?
             && let Event::Key(k) = event::read()?
@@ -459,7 +545,7 @@ pub fn run(cfg: &Config) -> Result<()> {
     let mut app = App {
         cfg,
         conn,
-        searcher: Searcher::spawn(&cfg.db_path())?,
+        searcher: Searcher::spawn(cfg)?,
         next_id: 0,
         pending: None,
         ask_edited: false,
@@ -474,6 +560,8 @@ pub fn run(cfg: &Config) -> Result<()> {
         preview: None,
         scroll: 0,
         keys,
+        answer: None,
+        answer_rx: None,
     };
     let mut term = ratatui::init();
     let res = event_loop(&mut term, &mut app);
@@ -489,7 +577,7 @@ mod tests {
         App {
             cfg,
             conn: db::open_ro(&cfg.db_path()).unwrap(),
-            searcher: Searcher::spawn(&cfg.db_path()).unwrap(),
+            searcher: Searcher::spawn(cfg).unwrap(),
             next_id: 0,
             pending: None,
             ask_edited: false,
@@ -504,6 +592,8 @@ mod tests {
             preview: None,
             scroll: 0,
             keys: [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc],
+            answer: None,
+            answer_rx: None,
         }
     }
 
@@ -601,6 +691,25 @@ mod tests {
         assert_eq!(prefix_last("invoice NOT"), "invoice NOT");
         assert_eq!(prefix_last("\"pay invoice\""), "\"pay invoice\"");
         assert_eq!(prefix_last("from:acme"), "from:acme*");
+    }
+
+    #[test]
+    fn semantic_mode_only_when_enabled_and_ctrl_a_needs_results() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config { db_path: d.path().join("i.db").to_str().unwrap().into(), ..Config::default() };
+        db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
+        let modes = |cfg: &Config| {
+            let mut app = app_with_db(cfg);
+            (0..4).map(|_| { app.key(KeyCode::Tab, KeyModifiers::NONE); app.mode as u8 }).collect::<Vec<_>>()
+        };
+        let (fts, regex, ask, sem) = (Mode::Fts as u8, Mode::Regex as u8, Mode::Ask as u8, Mode::Semantic as u8);
+        assert_eq!(modes(&cfg), [regex, ask, fts, regex], "no semantic mode while semantic.enabled is false");
+        cfg.semantic.enabled = true;
+        assert_eq!(modes(&cfg), [regex, ask, sem, fts]);
+
+        let mut app = app_with_db(&cfg);
+        app.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert!(app.answer_rx.is_none() && app.status.starts_with("search first"), "{}", app.status);
     }
 
     #[test]

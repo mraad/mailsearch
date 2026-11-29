@@ -71,7 +71,7 @@ Last updated: 2026-11-29</p>
 </ul>
 <p>mailsearch does not use Spotlight. It does not read the Mail database (<code>Envelope Index</code>). It never writes to <code>~/Library/Mail</code>.</p>
 <h3 id="privacy">Privacy and offline use</h3>
-<p>mailsearch runs only on your Mac. It sends no data to the network. It uses no AI model: <code>ask</code> uses fixed rules. The only network code is the optional MCP HTTP listener, on <code>127.0.0.1</code> only. All commands work with no network connection. This was verified on 2026-11-29 with the macOS sandbox and all network access denied.</p>
+<p>mailsearch runs only on your Mac. It sends no data to the network. All AI runs on this Mac: search by meaning uses an embedding model on this Mac (bge-small via Core ML), and <code>answer</code> uses Apple's on-device Foundation Model, never Private Cloud Compute. <code>ask</code> uses fixed rules. Nothing downloads at run time: make the model once on a connected Mac, and copy the model folder to an air-gapped Mac. The only network code is the optional MCP HTTP listener, on <code>127.0.0.1</code> only. All commands work with no network connection. This was verified on 2026-11-29 with the macOS sandbox and all network access denied, including <code>embed</code>, search by meaning, and <code>answer</code>.</p>
 <p class="caution">An AI agent that uses the MCP server can send the results to its own model. For example, Claude Code sends tool results to a model in the cloud. <code>cargo install</code> needs crates.io; for an air-gapped Mac, copy a built binary. <code>open</code> hands the message to the Mail app, which can connect to your mail servers.</p>
 <p>There are three front ends. All three use the same search functions:</p>
 <table>
@@ -285,6 +285,12 @@ query: from:acme invoice · since 2026-06-02
 </table>
 <p>All other words are keywords. A month name is a date only after <code>in</code>, <code>on</code>, <code>during</code>, <code>since</code>, <code>after</code>, <code>before</code>, or <code>last</code>, or next to a day or year number. A bare month name, for example <code>invoice march</code>, stays a keyword. A month or day without a year is the most recent one that has started. Weekdays and hours use the time zone of this Mac. A message sent at 10 pm in a different time zone does not match <code>at 10 pm</code>. Example: <code>ms ask "every Monday at 10 pm"</code> shows <code>query: Mondays 22:00–22:59</code>. A request with only a date shows all mail of that date, newest first. If the request has no keywords and no date, <code>ask</code> stops with exit code 2.</p>
 
+<h3 id="usage-semantic">Search by meaning</h3>
+<p>Search by meaning also finds messages that use other words for the same thing. Set it up once: run <code>uv run scripts/convert_bge.py</code> on a connected Mac, then <code>mailsearch embed</code> (about 10 minutes for 54,000 messages; later runs embed only new mail). Set <code>semantic.enabled: true</code> so that <code>index</code> and <code>watch</code> embed new mail. Then search with <code>--mode semantic</code> (meaning only) or <code>--mode hybrid</code> (words and meaning, merged by reciprocal rank fusion): <code>mailsearch search --mode semantic "trip to Chicago"</code>. Filters apply to all modes. On 1,000 real messages, bge-small found the right message first 54% of the time, against 12% for Apple's built-in embedding, so bge-small is the default.</p>
+
+<h3 id="usage-answer">Answer a question</h3>
+<p><code>mailsearch answer "how much was the last Acme invoice?"</code> gives the question and the best matching messages to Apple's on-device model. The model writes a short answer and cites the messages by number; the numbered results always follow. It needs <code>mailsearch embed</code>, macOS 26 or later with Apple Intelligence on, and a build with Xcode 26. MCP has no answer tool: a connected agent writes its own answer.</p>
+
 <h3 id="usage-show">Show and open a message</h3>
 <p>Each CLI search saves its results and index path to <code>~/Library/Caches/mailsearch/last.json</code>. Run a fresh search before using a number after switching indexes or when the cached result is stale.</p>
 <pre><code>mailsearch show 1                       # full headers and body of result 1
@@ -296,8 +302,9 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <p>Run <code>mailsearch</code> with no command in a terminal, or run <code>mailsearch tui</code>. Type a query. Results update after <code>tui.debounce_ms</code>. In search mode, the last word gets an automatic <code>*</code>, so results show before the word is complete.</p>
 <table>
   <tr><th>Key</th><th>Action</th></tr>
-  <tr><td>Enter</td><td>Open the selected message in Mail. In ask mode, the first Enter after a change runs the search.</td></tr>
-  <tr><td>Tab</td><td>Cycle the mode: search, regex, ask</td></tr>
+  <tr><td>Enter</td><td>Open the selected message in Mail. In ask and semantic mode, the first Enter after a change runs the search.</td></tr>
+  <tr><td>Tab</td><td>Cycle the mode: search, regex, ask, and semantic (when <code>semantic.enabled</code> is true)</td></tr>
+  <tr><td>Ctrl-A</td><td>Ask Apple's on-device model about the top results; the answer shows in the preview pane</td></tr>
   <tr><td>Up / Down</td><td>Select a result</td></tr>
   <tr><td>PgUp / PgDn</td><td>Scroll the preview 10 lines</td></tr>
   <tr><td>Ctrl-U</td><td>Clear the query</td></tr>
@@ -515,7 +522,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 61 unit tests
+<pre><code>cargo test                    # 71 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 

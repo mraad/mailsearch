@@ -1,15 +1,10 @@
+mod answer;
 mod ask;
-// Phase 2: not wired into indexing until embeddings land; compiled for tests and measurement only.
-#[cfg(test)]
 mod chunk;
 mod config;
 mod db;
-// Phase 2: not wired into indexing until step 6; compiled for tests and measurement only.
-#[cfg(test)]
 mod embed;
 mod emlx;
-// Phase 2: the `answer` command (step 9) is not built yet; compiled for tests and measurement only.
-#[cfg(test)]
 mod fm;
 mod mcp;
 mod sync;
@@ -17,7 +12,7 @@ mod tui;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use config::{Color, Config, Field, Sort};
+use config::{Color, Config, Field, Mode, Sort};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -48,6 +43,12 @@ enum Cmd {
     },
     /// Sync, then keep syncing as mail arrives (run from launchd)
     Watch,
+    /// Embed messages for semantic search (first run embeds everything; resumable)
+    Embed {
+        /// Drop all vectors and embed again (needed after changing semantic.embedder)
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Search. QUERY uses FTS5 syntax: words, "phrase", prefix*, from:bob, AND/OR/NOT
     Search {
         query: Option<String>,
@@ -67,6 +68,9 @@ enum Cmd {
         limit: Option<usize>,
         #[arg(long, value_enum)]
         sort: Option<Sort>,
+        /// keyword (words), semantic (meaning; needs `mailsearch embed`), or hybrid (both)
+        #[arg(long, value_enum)]
+        mode: Option<Mode>,
     },
     /// Search with a plain-English request: "from alice about the invoice 3 days ago"
     Ask {
@@ -77,6 +81,12 @@ enum Cmd {
         limit: Option<usize>,
         #[arg(long, value_enum)]
         sort: Option<Sort>,
+    },
+    /// Answer a question from your mail with Apple's on-device model (needs `mailsearch embed`)
+    Answer {
+        /// The question (quote it, or pass it as several words)
+        #[arg(required = true, num_args = 1..)]
+        question: Vec<String>,
     },
     /// Print a message: N from the last search, or a Message-ID
     Show { key: String },
@@ -180,8 +190,28 @@ fn run() -> Result<ExitCode> {
             let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false)?;
             sync::watch(&mut conn, &cfg)?;
         }
-        Some(Cmd::Search { query, regex, field, since, mailbox, limit, sort }) => {
-            let mut q = db::Query { fts: query, regex, mailbox, ..db::Query::new(&cfg.search) };
+        Some(Cmd::Embed { rebuild }) => {
+            let embedder = embed::load(&cfg)?;
+            let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false)?;
+            let st = embed::sync(&mut conn, &*embedder, rebuild, std::io::stderr().is_terminal())?;
+            if out.json {
+                println!("{}", serde_json::to_string(&st)?);
+            } else {
+                println!(
+                    "embedded {} messages ({} chunks), removed {} old chunks in {:.1}s with {}",
+                    st.messages, st.chunks, st.removed, st.seconds, embedder.id()
+                );
+            }
+            if !cfg.semantic.enabled {
+                eprintln!("note: semantic.enabled is false, so index and watch will not embed new mail");
+            }
+        }
+        Some(Cmd::Search { query, regex, field, since, mailbox, limit, sort, mode }) => {
+            let text = query.clone().unwrap_or_default();
+            let mut q = db::Query { fts: query, regex, mailbox, mode: mode.unwrap_or_default(), ..db::Query::new(&cfg.search) };
+            if q.mode != Mode::Keyword {
+                embed::prepare(&mut q, &text, &*embed::load(&cfg)?)?;
+            }
             q.since = since.as_deref().map(db::parse_since).transpose()?;
             q.field = field.unwrap_or(q.field);
             q.limit = limit.unwrap_or(q.limit);
@@ -195,6 +225,39 @@ fn run() -> Result<ExitCode> {
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
             return run_search(&cfg.db_path(), &out, &q);
+        }
+        Some(Cmd::Answer { question }) => {
+            let question = question.join(" ");
+            // Words, names and dates from the question narrow the search; meaning does the rest.
+            let base = db::Query::new(&cfg.search);
+            let mut q = ask::parse(&question, chrono::Local::now(), base.clone()).unwrap_or(base);
+            (q.mode, q.limit) = (Mode::Hybrid, cfg.answer.max_messages);
+            embed::prepare(&mut q, &question, &*embed::load(&cfg)?)?;
+            let db_path = cfg.db_path();
+            let conn = db::open_ro(&db_path)?;
+            let hits = db::search(&conn, &q)?;
+            let _ = save_last(&last_path(), &db_path, &hits);
+            if hits.is_empty() {
+                eprintln!("no matching mail");
+                return Ok(ExitCode::from(1));
+            }
+            let answer = match fm::status() {
+                fm::Status::Available => fm::answer(answer::INSTRUCTIONS, &answer::prompt(&question, &answer::sources(&conn, &hits)?)),
+                s => Err(anyhow::anyhow!("{s}")),
+            };
+            if out.json {
+                let (answer, error) = match &answer {
+                    Ok(a) => (Some(a.as_str()), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                };
+                println!("{}", serde_json::json!({ "answer": answer, "error": error, "sources": hits }));
+                return Ok(ExitCode::SUCCESS);
+            }
+            match &answer {
+                Ok(a) => println!("{}\n", printable(a)),
+                Err(e) => eprintln!("answer unavailable: {e:#}\n"),
+            }
+            out.hits(&hits)?;
         }
         Some(Cmd::Show { key }) => {
             let db_path = cfg.db_path();
