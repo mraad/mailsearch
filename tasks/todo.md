@@ -16,7 +16,7 @@
 
 ## Verified
 
-- [x] 33 unit tests, clippy clean
+- [x] 37 unit tests, clippy clean
 - [x] Real store: ~39,000 messages indexed in 14 s; no-op sync 1.1 s
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store
@@ -29,6 +29,13 @@
 
 - [ ] Spike: load `sqlite-vec` into bundled `rusqlite`; confirm KNN on 67k x 384 floats < 50 ms
 - [ ] Pick model (`bge-small-en-v1.5` via `fastembed`); measure embed throughput on this Mac
+- [ ] Neural Engine spike: run `fastembed` with the `ort` CoreML execution provider vs CPU on the same 40k messages; record docs/s and wall time for each
+  - Fixed input length (pad/truncate to 256 or 512 tokens): the ANE needs static shapes
+  - Confirm ANE is actually used: `sudo powermetrics --samplers ane_power` during the run (CoreML EP silently falls back to CPU for unsupported ops)
+  - Check vectors match CPU output (cosine > 0.99 on a sample) so the backend does not change results
+  - Keep CoreML only if it wins on speed or power; CPU stays the fallback
+- [ ] Fallback if bge-small maps poorly to the ANE: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare retrieval quality with bge-small on ~20 known queries
+- [ ] Not ANE work (decided): FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU
 - [ ] Schema: `vecs` vec0 table keyed by `msgs` rowid; delete in the same transaction as `msgs`
 - [ ] Backfill command `mailsearch embed` (resumable, batched, progress)
 - [ ] Hook embedding into `index` / `watch` for new messages
