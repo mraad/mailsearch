@@ -262,6 +262,7 @@ query: from:acme invoice · since 2026-06-02
   <tr><td><code>from X</code>, <code>by X</code>, <code>to X</code></td><td><code>from:X</code> or <code>to:X</code>. X is one word or address. Capitalised words after it are added (<code>from Alice Smith</code>).</td></tr>
   <tr><td><code>"a phrase"</code></td><td>Exact phrase</td></tr>
   <tr><td><code>or</code>, <code>not</code>, <code>without</code></td><td><code>OR</code>, <code>NOT</code></td></tr>
+  <tr><td><code>last email</code>, <code>latest 3 messages</code>, <code>most recent email</code></td><td>Only the newest N results (default 1), newest first. The query line shows <code>newest N</code>.</td></tr>
   <tr><td><code>last hour</code>, <code>past 30 minutes</code>, <code>2 hours ago</code>, <code>an hour ago</code></td><td>From that moment until now. The parsed query shows the time, for example <code>since 2026-11-29 05:27</code>.</td></tr>
   <tr><td><code>today</code>, <code>yesterday</code>, <code>3 days ago</code>, <code>2 weeks ago</code></td><td>That calendar day, or that 7-day span</td></tr>
   <tr><td><code>last 10 days</code>, <code>past week</code>, <code>last month</code></td><td>From that date until now. A month is 30 days.</td></tr>
@@ -480,7 +481,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 55 unit tests
+<pre><code>cargo test                    # 56 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 

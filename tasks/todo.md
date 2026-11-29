@@ -16,7 +16,7 @@
 
 ## Verified
 
-- [x] 55 unit tests, clippy clean
+- [x] 56 unit tests, clippy clean
 - [x] Real store (2026-11-29, Trash included): ~67,000 messages indexed in 24.8 s; no-op sync 1.0 s; index ~970 MiB
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store

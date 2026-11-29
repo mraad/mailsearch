@@ -311,6 +311,7 @@ The first line shows the parsed query. Examine it. If it is not what you want, u
 | `to X` | `to:X`, with the same rule |
 | `"a phrase"` | Exact phrase |
 | `or`, `not`, `without` | `OR`, `NOT` |
+| `last email`, `latest 3 messages`, `most recent email`, `newest one` | Only the newest N results (default 1), newest first. The query line shows `newest N`. |
 | `last hour`, `past 30 minutes`, `2 hours ago`, `an hour ago` | From that moment until now |
 | `today`, `yesterday`, `3 days ago`, `2 weeks ago` | That calendar day, or that 7-day span |
 | `last 10 days`, `past week`, `last month` | From that date until now. A month is 30 days. |
@@ -617,7 +618,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 ## 15. Development
 
 ```sh
-cargo test                    # 55 unit tests
+cargo test                    # 56 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```

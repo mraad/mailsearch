@@ -182,6 +182,7 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
     let low: Vec<String> = toks.iter().map(|t| t.to_lowercase()).collect();
     let (mut since, mut until) = (None, None);
     let (mut wday, mut hours): (Option<u8>, Option<(u8, u8)>) = (None, None);
+    let mut newest: Option<usize> = None;
     let part_of_day = |s: &str| match s {
         "morning" | "mornings" => Some((5, 12)),
         "afternoon" | "afternoons" => Some((12, 17)),
@@ -208,6 +209,23 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         };
         // "an hour ago", "a day ago": the article stands for 1.
         let count = |n: &str| number(n).or(matches!(n, "a" | "an").then_some(1));
+        // "last email", "latest 3 messages", "most recent email": the newest N, newest first.
+        let mail_word = |k: usize| matches!(low.get(k).map(String::as_str), Some("email" | "emails" | "message" | "messages" | "mail" | "mails" | "one"));
+        let (k, first) = if w == "most" && next == Some("recent") { (i + 2, true) } else { (i + 1, matches!(w, "last" | "latest" | "newest")) };
+        if first {
+            // "latest 3 messages" (count + mail word), else "last email" / "newest one" (count 1).
+            let n = low.get(k).and_then(|t| number(t)).filter(|n| *n > 0);
+            let found = match n {
+                Some(n) if mail_word(k + 1) => Some((n as usize, k + 2)),
+                _ if mail_word(k) => Some((1, k + 1)),
+                _ => None,
+            };
+            if let Some((n, end)) = found {
+                newest = Some(n);
+                i = end;
+                continue;
+            }
+        }
         // Month-name dates: "in March", "March 3", "since Jan 2025", "in 2025".
         if let Some((prep, s, e, used)) = month_phrase(&low, i, today) {
             match prep {
@@ -359,7 +377,11 @@ pub fn parse(prompt: &str, now: DateTime<Local>, base: Query) -> Query {
         }
         i += 1;
     }
-    Query { fts: (!terms.is_empty()).then(|| terms.join(" ")), since, until, weekday: wday, hours, ..base }
+    let mut q = Query { fts: (!terms.is_empty()).then(|| terms.join(" ")), since, until, weekday: wday, hours, ..base };
+    if let Some(n) = newest {
+        (q.sort, q.limit) = (crate::config::Sort::Date, n);
+    }
+    q
 }
 
 /// The calendar day before `ts` (DST-safe, unlike `ts - 86_400`).
@@ -391,7 +413,9 @@ pub fn explain(a: &Query, date_fmt: &str) -> String {
         every.push(format!("{s:02}:00–{:02}:59", e - 1));
     }
     let every = every.join(" ");
-    let parts: Vec<&str> = [a.fts.as_deref().unwrap_or(""), &when, &every].into_iter().filter(|s| !s.is_empty()).collect();
+    let order = if a.sort == crate::config::Sort::Date { format!("newest {}", a.limit) } else { String::new() };
+    let parts: Vec<&str> =
+        [a.fts.as_deref().unwrap_or(""), &when, &every, &order].into_iter().filter(|s| !s.is_empty()).collect();
     if parts.is_empty() { "(nothing to search)".into() } else { parts.join(" · ") }
 }
 
@@ -527,6 +551,21 @@ mod tests {
         let a = p("from Bob March 3 about rent");
         assert_eq!((a.fts.as_deref(), a.since), (Some("from:Bob rent"), Some(ts(2026, 3, 3))));
         assert_eq!(explain(&p("invoices in March"), "%Y-%m-%d"), "invoices · 2026-03-01 – 2026-03-31");
+    }
+
+    #[test]
+    fn newest_n() {
+        let a = p("Show last email sent to Dana");
+        assert_eq!((a.fts.as_deref(), a.sort, a.limit), (Some("to:Dana"), crate::config::Sort::Date, 1));
+        assert_eq!(explain(&a, "%Y-%m-%d"), "to:Dana · newest 1");
+        let a = p("latest 3 messages from Bob about rent");
+        assert_eq!((a.fts.as_deref(), a.limit), (Some("from:Bob rent"), 3));
+        assert_eq!(p("the most recent email from acme").limit, 1);
+        assert_eq!(p("newest one from acme").limit, 1);
+        // "last" in time phrases is unchanged.
+        let a = p("from acme last 3 days");
+        assert_eq!((a.sort, a.limit, a.since.is_some()), (crate::config::Sort::Rank, 50, true));
+        assert!(p("last March").since.is_some());
     }
 
     #[test]
