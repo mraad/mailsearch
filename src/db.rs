@@ -170,17 +170,21 @@ impl Query {
         Self { fts: None, regex: None, field: cfg.default_field, mailbox: None, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
     }
 
-    /// A mailbox, date, or time filter, or a newest-first sort (bounded by `limit`), can be used without search text.
-    pub fn is_empty(&self) -> bool {
+    /// Words, regex, mailbox, date, weekday or hour filter: what the request itself asked for.
+    pub fn has_filters(&self) -> bool {
         let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
-        blank(&self.fts)
+        !(blank(&self.fts)
             && blank(&self.regex)
             && blank(&self.mailbox)
             && self.since.is_none()
             && self.until.is_none()
             && self.weekday.is_none()
-            && self.hours.is_none()
-            && self.sort != Sort::Date
+            && self.hours.is_none())
+    }
+
+    /// Nothing to run. A newest-first sort alone is a query: it is bounded by `limit`.
+    pub fn is_empty(&self) -> bool {
+        !self.has_filters() && self.sort != Sort::Date
     }
 }
 

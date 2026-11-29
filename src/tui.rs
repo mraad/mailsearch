@@ -162,13 +162,7 @@ impl<'a> App<'a> {
                         return;
                     }
                 };
-                let shown = crate::ask::explain(&query, "%Y-%m-%d");
-                if query.is_empty() {
-                    self.clear_results();
-                    self.status = shown;
-                    return;
-                }
-                label = Some(shown);
+                label = Some(crate::ask::explain(&query, "%Y-%m-%d"));
             }
         }
         self.send(Pending { id: 0, query, label });
@@ -593,7 +587,7 @@ mod tests {
         app.search();
         assert!(app.hits.is_empty() && app.pending.is_none());
         assert!(app.list.selected().is_none() && app.preview.is_none());
-        assert_eq!(app.status, "(nothing to search)");
+        assert_eq!(app.status, "no search words or dates found in the request");
 
         app.query = "last 999999999 months".into();
         app.search();

@@ -4,7 +4,13 @@ mod ask;
 mod chunk;
 mod config;
 mod db;
+// Phase 2: not wired into indexing until step 6; compiled for tests and measurement only.
+#[cfg(test)]
+mod embed;
 mod emlx;
+// Phase 2: the `answer` command (step 9) is not built yet; compiled for tests and measurement only.
+#[cfg(test)]
+mod fm;
 mod mcp;
 mod sync;
 mod tui;
@@ -186,9 +192,6 @@ fn run() -> Result<ExitCode> {
             let mut q = ask::parse(&prompt.join(" "), chrono::Local::now(), db::Query::new(&cfg.search))?;
             // stderr, so --json stdout stays one hit per line.
             eprintln!("query: {}", ask::explain(&q, "%Y-%m-%d"));
-            if q.is_empty() {
-                bail!("no search words or dates found in the request");
-            }
             q.limit = limit.unwrap_or(q.limit);
             q.sort = sort.unwrap_or(q.sort);
             return run_search(&cfg.db_path(), &out, &q);
@@ -200,9 +203,10 @@ fn run() -> Result<ExitCode> {
             if out.json {
                 println!("{}", serde_json::to_string(&m)?);
             } else {
+                let p = printable;
                 println!(
                     "From: {}\nTo: {}\nCc: {}\nDate: {}\nSubject: {}\nMailbox: {}\nMessage-ID: {}\nPath: {}\n\n{}",
-                    m.from, m.to, m.cc, out.date(m.date), m.subject, m.mailbox, m.msgid, m.path, m.body
+                    p(&m.from), p(&m.to), p(&m.cc), out.date(m.date), p(&m.subject), p(&m.mailbox), p(&m.msgid), p(&m.path), p(&m.body)
                 );
             }
         }
@@ -261,9 +265,13 @@ fn save_last(cache: &Path, db_path: &Path, hits: &[db::Hit]) -> Result<()> {
     };
     let dir = cache.parent().context("result cache needs a parent directory")?;
     std::fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    serde_json::to_writer(&mut file, &last)?;
-    file.persist(cache)?;
+    // Write beside the cache, then rename: readers never see half a file, and the process id keeps
+    // two searches running at once from writing the same temporary file.
+    let tmp = cache.with_extension(format!("json.{}", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&last)?)?;
+    std::fs::rename(&tmp, cache).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
     Ok(())
 }
 
@@ -337,16 +345,26 @@ impl Out {
                 continue;
             }
             let (b, d, r) = if self.color { ("\x1b[1m", "\x1b[2m", "\x1b[0m") } else { ("", "", "") };
-            writeln!(w, "{b}{:>3}{r}  {d}{}{r}  {}  {b}{}{r}", i + 1, self.date(h.date), h.from, h.subject)?;
+            let (from, subject) = (printable(&h.from), printable(&h.subject));
+            writeln!(w, "{b}{:>3}{r}  {d}{}{r}  {from}  {b}{subject}{r}", i + 1, self.date(h.date))?;
+            // Sanitize first: the highlight markers survive, then become ANSI codes we chose.
+            let snippet = printable(&h.snippet);
             let snip = if self.color {
-                h.snippet.replace(db::HL_START, "\x1b[1;33m").replace(db::HL_END, "\x1b[0m")
+                snippet.replace(db::HL_START, "\x1b[1;33m").replace(db::HL_END, "\x1b[0m")
             } else {
-                db::strip_hl(&h.snippet)
+                db::strip_hl(&snippet)
             };
-            writeln!(w, "     {d}[{}]{r} {snip}", h.mailbox)?;
+            writeln!(w, "     {d}[{}]{r} {snip}", printable(&h.mailbox))?;
         }
         Ok(())
     }
+}
+
+/// Mail text is written by strangers: drop control characters (ESC sequences can clear the screen,
+/// fake output or set the clipboard) before printing to a terminal. Keeps newline, tab and the
+/// snippet highlight markers. The TUI needs no filter: ratatui skips control characters.
+fn printable(s: &str) -> String {
+    s.chars().filter(|&c| !c.is_control() || matches!(c, '\n' | '\t' | db::HL_START | db::HL_END)).collect()
 }
 
 pub fn fmt_date(ts: i64, f: &str) -> String {
@@ -360,6 +378,14 @@ pub fn fmt_date(ts: i64, f: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn printable_drops_terminal_control_sequences() {
+        // Clear screen, set clipboard (OSC 52), bell, delete; keep text, newline, tab, highlight markers.
+        let evil = "Invoice\x1b[2J due\x1b]52;c;ZXZpbA==\x07 now\x7f\n\tok \u{1}hit\u{2}";
+        assert_eq!(printable(evil), "Invoice[2J due]52;c;ZXZpbA== now\n\tok \u{1}hit\u{2}");
+        assert!(!printable(evil).contains('\x1b'));
+    }
 
     #[test]
     fn numbered_results_require_the_original_index_and_message() {

@@ -144,3 +144,30 @@ pub fn run(cfg: Config, transport: Transport, port: u16) -> Result<()> {
         Ok(())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `mcp.enabled_tools` hides tools from agents, and `mcp.max_limit` caps what they can ask for.
+    #[test]
+    fn tool_filter_and_limit_cap() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = Config { db_path: d.path().join("i.db").to_str().unwrap().into(), ..Config::default() };
+        let conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
+        for i in 0..5 {
+            let p = crate::emlx::Parsed { msgid: format!("m{i}@x"), subject: format!("invoice {i}"), ..Default::default() };
+            db::upsert(&conn, &format!("/{i}.emlx"), 1, 1, "INBOX", Some(&p)).unwrap();
+        }
+        cfg.mcp.enabled_tools = vec!["search_mail".into()];
+        cfg.mcp.max_limit = 2;
+        let server = MailSearch::new(cfg);
+        let names: Vec<String> = server.tool_router.list_all().into_iter().map(|t| t.name.to_string()).collect();
+        assert_eq!(names, ["search_mail"]);
+
+        let args = SearchArgs { query: Some("invoice".into()), regex: None, field: None, since: None, mailbox: None, limit: Some(10_000), sort: None };
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let out = rt.block_on(server.search_mail(Parameters(args))).unwrap();
+        assert_eq!(out.lines().count(), 2, "{out}");
+    }
+}
