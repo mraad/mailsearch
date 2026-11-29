@@ -45,3 +45,14 @@ tui:
 mcp:
   enabled_tools: [search_mail, get_message, open_in_mail]
   max_limit: 200
+
+# Search by meaning. Vectors live in the same index file; everything runs on this Mac.
+# Turn on after making the model (uv run scripts/convert_bge.py), then run `mailsearch embed`.
+semantic:
+  enabled: false               # true: index and watch also embed new mail
+  embedder: bge                # bge (bge-small-en-v1.5 via Core ML) | nl (Apple's built-in); change => `mailsearch embed --rebuild`
+  model_dir: ~/Library/Application Support/mailsearch/models
+
+# `mailsearch answer`: Apple's on-device model (never Private Cloud Compute) answers from your mail.
+answer:
+  max_messages: 5              # top results given to the model as numbered sources

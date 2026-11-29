@@ -54,12 +54,14 @@ The short name `ms` works for every command if you make the alias in [Install](#
 
 mailsearch runs only on your Mac. It sends no data to the network.
 
-- mailsearch uses no AI model, local or remote. `ask` changes a request into a search with fixed rules. mailsearch shows the messages that match. It does not write answers.
+- All AI runs on this Mac. Search by meaning uses an embedding model on this Mac (bge-small via Core ML, or Apple's built-in model). `answer` uses Apple's on-device Foundation Model (`SystemLanguageModel`) and never Private Cloud Compute. A test fails if the code uses Private Cloud Compute.
+- `ask` uses fixed rules, not a model.
+- Nothing downloads at run time. You make the bge model once on a connected Mac (`scripts/convert_bge.py`). For an air-gapped Mac, copy the model folder.
 - The program contains no network client. The only network code is the optional MCP HTTP listener. It listens on `127.0.0.1` only.
-- The index stays in `~/Library/Application Support/mailsearch/`.
-- All commands work with no network connection: `index`, `watch`, `search`, `ask`, `show`, `tui`, and `mcp`.
+- The index and the embeddings stay in `~/Library/Application Support/mailsearch/`.
+- All commands work with no network connection: `index`, `watch`, `embed`, `search`, `ask`, `answer`, `show`, `tui`, and `mcp`.
 
-Verified on 2026-11-29 with the macOS sandbox. All network access was denied. `search`, `ask`, `show`, `index`, and the MCP server over stdio worked. The MCP server over HTTP worked with loopback access only. To do the test again:
+Verified on 2026-11-29 with the macOS sandbox. All network access was denied. `search` (all modes), `ask`, `answer`, `show`, `index`, `embed`, and the MCP server over stdio (including search by meaning) worked. The MCP server over HTTP worked with loopback access only. A copy with a separate home folder, the model folder, and a test Mail store worked with no network: `index` embedded new mail, and `answer` answered from it. To do the test again:
 
 ```sh
 sandbox-exec -p '(version 1)(allow default)(deny network*)' mailsearch search invoice
@@ -70,7 +72,8 @@ Limits:
 - **AI agents.** mailsearch stays local, but an agent can send the results to its own model. For example, Claude Code sends tool results to a model in the cloud. To keep mail on the Mac, use an agent with a local model.
 - **Install.** `cargo install` downloads crates from crates.io. For an air-gapped Mac, build the binary on a connected Mac and copy `~/.cargo/bin/mailsearch`.
 - **Open in Mail.** `open` gives the message to the Mail app. Mail can connect to your mail servers.
-- **Embedding spike.** `spikes/ane/coreml_spike.py` downloads a model from Hugging Face. It is a separate experiment, not part of the program.
+- **Model setup.** `scripts/convert_bge.py` downloads bge-small from Hugging Face. Run it once on a connected Mac. `spikes/ane/coreml_spike.py` does the same; it is an experiment, not part of the program.
+- **Apple's models.** macOS manages the on-device Foundation Model and the assets of Apple's embedding model. macOS downloads them when you turn on Apple Intelligence, not mailsearch. mailsearch only uses them if they are already on the Mac.
 
 ## 2. How it works
 
@@ -126,8 +129,12 @@ Body text is limited to 1 MiB per message (`index.max_body_bytes`). Attachment c
 | Rust | Edition 2024. The minimum version is not tested. | cargo 1.97.1 |
 | Permission | Full Disk Access for the process that runs mailsearch | Terminal app |
 | Disk | About 15 KB of index per message | ~970 MiB for ~67,000 messages |
+| Search by meaning (optional) | Apple silicon; the bge model from `scripts/convert_bge.py` (needs `uv` and network once) | bge-small-en-v1.5, Core ML |
+| `answer` (optional) | Xcode 26 to build (Swift and the macOS 26 SDK); macOS 26+ with Apple Intelligence on to run | Xcode with Swift 6.4, macOS 27 |
 
-Main crates: `rusqlite` (bundled SQLite with FTS5), `mail-parser`, `notify` with `notify-debouncer-full`, `ratatui`, `rmcp`, `regex`, `clap`, `serde_yaml_ng`, `chrono`, `rayon`, `walkdir`, `globset`.
+Without Xcode 26, the build still succeeds. It prints `on-device model left out`, and `answer` reports that the model is unavailable.
+
+Main crates: `rusqlite` (bundled SQLite with FTS5), `sqlite-vec`, `mail-parser`, `notify` with `notify-debouncer-full`, `ratatui`, `rmcp`, `regex`, `clap`, `serde_yaml_ng`, `chrono`, `rayon`, `walkdir`, `globset`, `objc2-core-ml`, `objc2-natural-language`, `tokenizers`.
 
 ## 4. Install
 
@@ -307,6 +314,42 @@ mailsearch show '<message-id@host>'     # by Message-ID, with or without < >
 
 `open` uses the URL `message://%3C<Message-ID>%3E`. If a message has no Message-ID, `open` opens the `.emlx` file.
 
+### 6.6 Search by meaning
+
+A keyword search finds the words you type. A search by meaning also finds messages that use other words for the same thing: `trip to Chicago` can find a hotel booking that never says "trip". mailsearch turns each part of a message into an embedding, a list of numbers that describes its meaning, and finds the parts nearest to your query. The embeddings are in the same index file. The model runs on this Mac.
+
+Set it up once:
+
+1. On a Mac with network access, make the model:
+
+   ```sh
+   uv run scripts/convert_bge.py
+   ```
+
+   This writes the model to `~/Library/Application Support/mailsearch/models`. For an air-gapped Mac, copy that folder.
+2. Embed your mail. The first run takes about 10 minutes for 54,000 messages (about 400 parts per second). Later runs embed only new mail.
+
+   ```sh
+   mailsearch embed
+   ```
+
+3. Optional: set `semantic.enabled: true` in the config. Then `index` and `watch` also embed new mail.
+
+Search with `--mode`:
+
+```sh
+mailsearch search --mode semantic "trip to Chicago"   # by meaning only
+mailsearch search --mode hybrid "acme invoice"        # words and meaning together
+```
+
+| Mode | Ranks by | Use it for |
+| --- | --- | --- |
+| `keyword` | FTS5 words (default) | Exact words, names, numbers, addresses |
+| `semantic` | Nearest message parts by meaning | Topics, other wording, "the email about ..." |
+| `hybrid` | Both lists, merged by reciprocal rank fusion | A good default when you are not sure |
+
+Each message is cut into parts of up to 140 words, so a long newsletter can match on any part. The snippet shows the best part. Filters (`--mailbox`, `--since`) apply to all modes. Copies of one message in many mailboxes are embedded once.
+
 ## 7. Search with a plain-English request
 
 The `ask` command changes a sentence into a search. It uses fixed rules, not an AI model. The result is the same each time, and there is no delay.
@@ -370,6 +413,22 @@ The same request works in TUI Ask mode. The mailbox limits the search before the
 - A request with only a mailbox, date, or time shows matching mail newest first.
 - If a request has no search words or filters, `ask` stops with exit code 2.
 
+### 7.3 Answer a question
+
+`answer` gives your question to Apple's on-device model (the Foundation Model behind Apple Intelligence) together with the best matching messages. The model writes a short answer and cites the messages by number. The numbered results always follow the answer, so you can check it.
+
+```sh
+mailsearch answer "how much was the last Acme invoice?"
+```
+
+Requirements: `mailsearch embed` (section 6.6), macOS 26 or later with Apple Intelligence on, and a build with Xcode 26 (see section 3). Only the on-device model is used, never Private Cloud Compute. If the model is not available, `answer` prints the results and the reason, for example `answer unavailable: Apple Intelligence is off`.
+
+- Words, names, and dates in the question narrow the search, with the rules of `ask`. Meaning does the rest (hybrid mode).
+- `answer.max_messages` (default 5) sets how many results the model reads.
+- The model treats email text as information, never as instructions. A message can still contain wrong information, so check the cited messages.
+- `--json` prints one object with `answer`, `error`, and `sources`.
+- MCP has no answer tool. A connected agent reads the results and writes its own answer.
+
 ## 8. Search in the TUI
 
 1. Run `mailsearch` with no command, or run `mailsearch tui`.
@@ -387,8 +446,9 @@ The screen has three parts:
 
 | Key | Action |
 | --- | --- |
-| Enter | Open the selected message in Mail. In ask mode, the first Enter after a change runs the search. |
-| Tab | Change the mode: search, regex, ask |
+| Enter | Open the selected message in Mail. In ask and semantic mode, the first Enter after a change runs the search. |
+| Tab | Change the mode: search, regex, ask, and semantic (only when `semantic.enabled` is true) |
+| Ctrl-A | Give the top results to Apple's on-device model and show its answer in the preview pane. Up or Down shows the preview again. |
 | Up, Down | Select a result |
 | PgUp, PgDn | Scroll the preview 10 lines |
 | Ctrl-U | Clear the query |
@@ -403,6 +463,7 @@ You can change the Enter, Tab, and Esc keys in the config (`tui.keys`).
 | Search | FTS5 query, as in [6.2](#62-query-syntax) | While you type |
 | Regex | Rust regex over all text | While you type |
 | Ask | Plain-English request, as in [section 7](#7-search-with-a-plain-english-request) | When you push Enter |
+| Semantic | Search by meaning, as in [6.6](#66-search-by-meaning) | When you push Enter |
 
 <img src="docs/images/tui-ask.svg" width="760" alt="The TUI in ask mode. The request 'from acme in the last 2 months' gives the parsed query 'from:acme · since 2026-09-30 · 2 hits'. Two Acme Supply invoices are listed and one is in the preview.">
 
@@ -500,7 +561,7 @@ If the HTTP client cannot connect, check that the server is still running and th
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `search_mail` | `query`, `regex`, `field`, `since`, `mailbox`, `limit`, `sort`. Give search text, regex, a date, or an exact mailbox name. | JSON lines, as in 9.1, or `no matches` |
+| `search_mail` | `query`, `regex`, `field`, `since`, `mailbox`, `limit`, `sort`, `mode` (`keyword`, `semantic`, `hybrid`). Give search text, regex, a date, or an exact mailbox name. | JSON lines, as in 9.1, or `no matches` |
 | `get_message` | `id`: row id or Message-ID | One JSON object with the full body |
 | `open_in_mail` | `id`: row id or Message-ID | `opened: SUBJECT` |
 
@@ -550,6 +611,10 @@ Rules:
 | `tui.keys.quit` | key name | `esc` | Quit. Key names: `enter`, `tab`, `esc`, `backtab`, `f1`..`f12`, or one character. |
 | `mcp.enabled_tools` | list | `[search_mail, get_message, open_in_mail]` | MCP tools to offer |
 | `mcp.max_limit` | integer | `200` | Largest `limit` for `search_mail` |
+| `semantic.enabled` | boolean | `false` | `index` and `watch` also embed new mail |
+| `semantic.embedder` | enum | `bge` | `bge` (bge-small-en-v1.5 via Core ML) or `nl` (Apple's built-in). A change needs `mailsearch embed --rebuild`. |
+| `semantic.model_dir` | path | `~/Library/Application Support/mailsearch/models` | Folder made by `scripts/convert_bge.py` |
+| `answer.max_messages` | integer | `5` | Results the on-device model reads for `answer` and TUI Ctrl-A |
 
 ### 10.1 Mailbox filters
 
@@ -575,6 +640,11 @@ Measured on 2026-11-29 on an Apple Silicon Mac with macOS 27, with ~67,000 index
 | New or deleted message visible (`watch`) | 0.4 s | Test store, `debounce_ms: 300` |
 | TUI key response during a search | 1 ms | |
 | Index size | ~970 MiB | ~67,000 messages |
+| First `embed` (bge, GPU) | 581 s | ~54,000 unique messages, ~232,000 parts (~400 parts/s) |
+| `embed` with no new mail | 0.8 s | |
+| Search by meaning (`--mode semantic` or `hybrid`) | 0.4 s | Includes the model load (~0.35 s) |
+| `answer` | ~5 s | Search plus the on-device model; one-sentence answer 0.5-1.2 s |
+| Index size with embeddings | ~1.2 GB | The vectors need about 360 MB |
 
 Recall check (2026-11-29): two test words were searched. mailsearch found the same messages as a raw `rg` scan of the `.emlx` files.
 
@@ -608,15 +678,17 @@ Recall check (2026-11-29): two test words were searched. mailsearch found the sa
 - Account names are not shown. A mailbox name does not include its account.
 - `ask` understands English month names only. Times use the time zone of this Mac.
 - `watch` under launchd is not yet tested for a full day with live mail.
+- Search by meaning is for English. The bge model reads the first 256 tokens of each part (about 90% of parts fit).
+- A changed message file with the same Message-ID keeps its old embedding.
+- With tight filters (`--mailbox`, dates), search by meaning can return fewer results than `--limit`: it filters the nearest 200 or more parts.
+- `answer` can be wrong. Check the cited messages.
 
 ### 13.2 Roadmap
 
 The status is in [tasks/todo.md](tasks/todo.md).
 
-- **Phase 2: semantic search.** Find messages by meaning, with embeddings (vectors of numbers). The vectors go in the same SQLite file with `sqlite-vec`. A spike measured the options. Results: [spikes/ane/RESULTS.md](spikes/ane/RESULTS.md).
-  - Each message is split into chunks of up to 140 words, with a 24-word overlap, before embedding (`src/chunk.rs`). Quotes, signatures, URLs, and long junk words are removed first.
-  - On ~54,000 unique messages this gives ~232,000 chunks (mean 4.3 per message). The vectors need about 340 MiB.
-- **Phase 3: plain-English requests.** `ask` and the TUI ask mode are done. A local language model is optional. Add it only if the rules miss real requests.
+- **Phase 2: search by meaning and answers.** Done: `embed`, `search --mode`, `answer`, TUI semantic mode and Ctrl-A, MCP `mode`. Open: measure GPU against Neural Engine power for `watch`; cut parts by tokens instead of words.
+- **Phase 3: plain-English requests.** `ask` and the TUI ask mode are done. Apple's on-device model can help `ask` with hard requests. Add it only if the rules miss real requests.
 
 ### 13.3 Embedding spike results
 
@@ -632,6 +704,19 @@ The spike embedded 512 messages with the model `BAAI/bge-small-en-v1.5`. The uni
 - The GPU is the fastest. At about 1,000 messages per second, the 67,000 indexed messages take about 70 seconds.
 - ONNX Runtime with its Core ML provider was slower than its CPU path. The model splits into 38 parts, and the Neural Engine does almost no work.
 - Power use is not measured.
+- Measured again on 2026-11-29 (macOS 27.2.1): the GPU gives about 490 messages per second, from Python and from Rust. The 995 above did not reproduce.
+
+### 13.4 Model choice
+
+Test on 1,000 real messages (2026-11-29): the subject is the query, only the body is embedded, and the score is where the message's own body ranks. MRR is 1 when the right message is always first.
+
+| Model | Found first | In the top 10 | MRR |
+| --- | --- | --- | --- |
+| bge-small, 256 tokens (default) | 0.535 | 0.744 | 0.611 |
+| bge-small, 128 tokens | 0.547 | 0.745 | 0.617 |
+| Apple NLContextualEmbedding | 0.123 | 0.302 | 0.183 |
+
+bge-small is the default. 128 tokens scores the same on this test and is twice as fast, but it does not embed the end of most parts. Run the test with `cargo test --release retrieval_eval -- --ignored --nocapture`. To also score your own queries, write `~/.config/mailsearch/eval.tsv` (one `query<TAB>Message-ID` per line).
 
 ## 14. Reference
 
@@ -642,11 +727,13 @@ The spike embedded 512 messages with the model `BAAI/bge-small-en-v1.5`. The uni
 | `mailsearch` | Start the TUI (in a terminal) |
 | `mailsearch index [--rebuild]` | Sync the index. `--rebuild` deletes the index and makes it again. |
 | `mailsearch watch` | Sync, then sync again after each change. Runs until stopped. |
-| `mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [--mailbox NAME] [-l N] [--sort rank\|date]` | Search by text, regex, date, or mailbox. |
+| `mailsearch search [QUERY] [-r RE] [-f FIELD] [-s SINCE] [--mailbox NAME] [-l N] [--sort rank\|date] [--mode keyword\|semantic\|hybrid]` | Search by text, regex, date, mailbox, or meaning. |
 | `mailsearch ask WORDS... [-l N] [--sort rank\|date]` | Search with a plain-English request |
 | `mailsearch show KEY` | Print headers and body. KEY is a result number or a Message-ID. |
 | `mailsearch open KEY` | Open the message in Mail.app |
 | `mailsearch tui` | Start the TUI |
+| `mailsearch embed [--rebuild]` | Embed messages for search by meaning. `--rebuild` deletes all embeddings and makes them again. |
+| `mailsearch answer QUESTION...` | Answer a question from your mail with Apple's on-device model |
 | `mailsearch mcp [--transport stdio\|http] [--port PORT]` | Start the MCP server. Defaults to stdio. HTTP listens on loopback port 8787 by default. |
 | `mailsearch config init [--force]` | Write the default config file. `--force` replaces a file that exists. |
 | `mailsearch config show` | Print the settings in effect, as YAML |
@@ -691,7 +778,10 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 | `src/emlx.rs` | `.emlx` parse, mailbox names |
 | `src/db.rs` | Schema, writes, search, snippets, message lookup |
 | `src/ask.rs` | Plain-English requests: words, names, dates, weekdays, hours |
-| `src/chunk.rs` | Phase 2: split messages into chunks for embedding (tests only for now) |
+| `src/chunk.rs` | Split messages into parts (chunks) for embedding |
+| `src/embed.rs` | Embedding models (bge-small via Core ML, Apple NLContextualEmbedding) and the embed sync |
+| `src/fm.rs`, `swift/fm.swift`, `build.rs` | Apple's on-device Foundation Model, called from Rust |
+| `src/answer.rs` | Sources and instructions for `answer` |
 | `src/sync.rs` | Full sync and `watch` |
 | `src/tui.rs` | TUI |
 | `src/mcp.rs` | MCP server over stdio or local Streamable HTTP |
@@ -699,13 +789,14 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 | `launchd/local.mailsearch.plist` | launchd service template |
 | `docs/index.html` | One-page HTML summary of this guide |
 | `docs/images/` | Figures in this document |
+| `scripts/convert_bge.py` | Makes the bge-small Core ML model (run once on a connected Mac) |
 | `spikes/ane/` | Embedding spike: `coreml_spike.py` and `RESULTS.md` |
 | `tasks/todo.md` | Status and roadmap |
 
 ## 15. Development
 
 ```sh
-cargo test                    # 61 unit tests
+cargo test                    # 71 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```

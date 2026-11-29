@@ -62,3 +62,22 @@ on the same 512 mail texts. Parity is cosine vs the torch fp32 output.
 
 - Option 2: Apple `NLContextualEmbedding` (built in, ANE-backed), compare retrieval quality.
 - Cheaper CPU baseline: seq 128 (368/512 docs hit the 256 cap, so text length is the cost driver).
+
+## Phase 2 step 7: model choice (2026-11-29, macOS 27.2.1)
+
+Known-item test on 1,000 real messages (`cargo test --release retrieval_eval -- --ignored --nocapture`):
+the subject is the query, only the body is embedded (chunks of up to 140 words), and the score is
+where the message's own body ranks (best chunk per message). Only aggregates are recorded.
+
+| Model | recall@1 | recall@10 | MRR | Embed time (~4,300 chunks + 1,000 queries) |
+| --- | --- | --- | --- | --- |
+| bge-small, seq 256 | 0.535 | 0.744 | 0.611 | 42.0 s |
+| bge-small, seq 128 | 0.547 | 0.745 | 0.617 | 20.7 s |
+| Apple NLContextualEmbedding (mean-pooled) | 0.123 | 0.302 | 0.183 | 88.3 s |
+
+- Default: bge-small, seq 256. Seq 128 ties on this test and is twice as fast, but truncates most
+  140-word chunks (p50 177 tokens); subjects mostly describe the start of a message, so this test
+  cannot see that loss. Revisit with smaller chunks.
+- Apple's contextual embedding is a token model, not a sentence model; mean pooling ranks poorly.
+- Full store: 54,037 messages -> 232,284 chunks embedded in 581 s (~400 chunks/s, GPU).
+- Throughput re-measured: ~490 docs/s on the GPU from Python and Rust; the 995 above did not reproduce.

@@ -1,7 +1,7 @@
 //! Keep the index equal to the Mail store: full reconcile, then FSEvents-driven reconciles.
 
 use crate::config::{Config, MailboxFilter};
-use crate::{db, emlx};
+use crate::{db, embed, emlx};
 use anyhow::{Context, Result, ensure};
 use notify::RecursiveMode;
 use notify_debouncer_full::new_debouncer;
@@ -57,7 +57,30 @@ pub fn index(cfg: &Config, rebuild: bool, progress: bool) -> Result<Stats> {
     let t = Instant::now();
     let entries = scan(&cfg.mail_root()?, &cfg.mailbox_filter()?)?;
     let mut conn = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, rebuild)?;
-    reconcile_entries(&mut conn, cfg, progress, entries, t)
+    let st = reconcile_entries(&mut conn, cfg, progress, entries, t)?;
+    if let Some(e) = embedder(cfg) {
+        embed_new(&mut conn, &*e, progress);
+    }
+    Ok(st)
+}
+
+/// The configured embedder when `semantic.enabled`; a load failure is reported, not fatal.
+fn embedder(cfg: &Config) -> Option<Box<dyn embed::Embedder>> {
+    if !cfg.semantic.enabled {
+        return None;
+    }
+    embed::load(cfg).inspect_err(|e| eprintln!("semantic search off: {e:#}")).ok()
+}
+
+/// Embed new mail after a sync. Search by words keeps working if this fails.
+fn embed_new(conn: &mut Connection, e: &dyn embed::Embedder, progress: bool) {
+    match embed::sync(conn, e, false, progress) {
+        Ok(st) if st.messages + st.removed > 0 => {
+            eprintln!("embedded +{} messages ({} chunks) -{} old chunks ({:.2}s)", st.messages, st.chunks, st.removed, st.seconds)
+        }
+        Ok(_) => {}
+        Err(err) => eprintln!("embed failed: {err:#}"),
+    }
 }
 
 /// Make the index match the store: add new, re-parse changed (mtime/size), delete gone or now-excluded files.
@@ -134,8 +157,12 @@ fn log(st: &Stats) {
 /// shortcut: each burst re-walks the whole store (~67k stats, sub-second); switch to per-path upserts if that gets slow.
 pub fn watch(conn: &mut Connection, cfg: &Config) -> Result<()> {
     let root = cfg.mail_root()?;
+    let embedder = embedder(cfg);
     if cfg.watch.reconcile_on_start {
         log(&reconcile(conn, cfg, std::io::stderr().is_terminal())?);
+        if let Some(e) = &embedder {
+            embed_new(conn, &**e, std::io::stderr().is_terminal());
+        }
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let mut deb = new_debouncer(Duration::from_millis(cfg.watch.debounce_ms), None, tx)?;
@@ -156,6 +183,9 @@ pub fn watch(conn: &mut Connection, cfg: &Config) -> Result<()> {
             match reconcile(conn, cfg, false) {
                 Ok(st) => log(&st),
                 Err(e) => eprintln!("sync failed: {e:#}"),
+            }
+            if let Some(e) = &embedder {
+                embed_new(conn, &**e, false);
             }
         }
     }

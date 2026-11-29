@@ -1,7 +1,7 @@
 //! MCP server over stdio or Streamable HTTP. Both use the same search functions as the CLI.
 
-use crate::config::{Config, Field, Sort};
-use crate::db;
+use crate::config::{Config, Field, Mode, Sort};
+use crate::{db, embed};
 use anyhow::{Context, Result};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -46,6 +46,9 @@ pub struct SearchArgs {
     /// rank (relevance) or date (newest first).
     #[serde(default)]
     pub sort: Option<Sort>,
+    /// keyword (default), semantic (by meaning; uses `query` as the text), or hybrid (both).
+    #[serde(default)]
+    pub mode: Option<Mode>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -78,9 +81,16 @@ impl MailSearch {
         db::get_message(&self.conn()?, id).map_err(err)?.ok_or_else(|| "no such message".into())
     }
 
-    #[tool(description = "Search the user's Apple Mail (all accounts, From/To/Cc/Subject/body). Returns JSON lines: id, msgid, date (unix), from, to, subject, mailbox, snippet, path. Give query, regex, mailbox, or a date filter. Filters can be combined.")]
+    #[tool(description = "Search the user's Apple Mail (all accounts, From/To/Cc/Subject/body). Returns JSON lines: id, msgid, date (unix), from, to, subject, mailbox, snippet, path. Give query, regex, mailbox, or a date filter. Filters can be combined. mode=semantic finds mail by meaning, hybrid combines both.")]
     async fn search_mail(&self, Parameters(a): Parameters<SearchArgs>) -> Result<String, String> {
-        let mut q = db::Query { fts: a.query, regex: a.regex, mailbox: a.mailbox, ..db::Query::new(&self.cfg.search) };
+        let text = a.query.clone().unwrap_or_default();
+        let mode = a.mode.unwrap_or_default();
+        let mut q = db::Query { fts: a.query, regex: a.regex, mailbox: a.mailbox, mode, ..db::Query::new(&self.cfg.search) };
+        if mode != Mode::Keyword {
+            // shortcut: loads the model per call (~0.35 s); cache it if agents call this in a loop.
+            let embedder = embed::load(&self.cfg).map_err(err)?;
+            embed::prepare(&mut q, &text, &*embedder).map_err(err)?;
+        }
         q.since = a.since.as_deref().map(db::parse_since).transpose().map_err(err)?;
         q.field = a.field.unwrap_or(q.field);
         q.limit = a.limit.unwrap_or(q.limit).min(self.cfg.mcp.max_limit);
@@ -165,7 +175,7 @@ mod tests {
         let names: Vec<String> = server.tool_router.list_all().into_iter().map(|t| t.name.to_string()).collect();
         assert_eq!(names, ["search_mail"]);
 
-        let args = SearchArgs { query: Some("invoice".into()), regex: None, field: None, since: None, mailbox: None, limit: Some(10_000), sort: None };
+        let args = SearchArgs { query: Some("invoice".into()), regex: None, field: None, since: None, mailbox: None, limit: Some(10_000), sort: None, mode: None };
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         let out = rt.block_on(server.search_mail(Parameters(args))).unwrap();
         assert_eq!(out.lines().count(), 2, "{out}");

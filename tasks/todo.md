@@ -20,7 +20,7 @@
 
 ## Verified
 
-- [x] 61 unit tests, clippy clean
+- [x] 71 unit tests, clippy clean
 - [x] Real store (2026-11-29, Trash included): ~67,000 messages indexed in 24.8 s; no-op sync 1.0 s; index ~970 MiB
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store
@@ -51,12 +51,12 @@ Steps (one PR each):
 2. [x] Spike: `sqlite-vec` 0.1.9 in bundled `rusqlite` (auto-extension in `db::open_rw`/`open_ro`). Brute-force KNN, k = 200, 384 floats, release build: 67k vectors 42 ms median (insert 1.1 s); 232k vectors (one per chunk) 148 ms median (insert 3.6 s). `cargo test --release knn_67k -- --ignored --nocapture`, `KNN_N=232000` for the chunk scale. If 148 ms is too slow in the TUI, try int8 or bit quantization with rerank in step 6
 3. [x] Spike: FoundationModels from Rust. `build.rs` compiles `swift/fm.swift` with `swiftc` into a static lib (no `swift-rs`, no SwiftPM fetch); C ABI `fm_status`/`fm_context_size`/`fm_answer`/`fm_free`, wrapped in `src/fm.rs`. On this Mac: available, context 8,192 tokens, one-sentence answer 1.18 s cold, 0.51 s warm; same answers under `sandbox-exec` with all network denied. Guard test forbids `PrivateCloudCompute` in `swift/`. Build now needs Xcode (swiftc + macOS 26 SDK); run time needs macOS 26+ and Apple Intelligence on. `cargo test --release fm_hello -- --ignored --nocapture`
 4. [x] `Embedder` trait + `Bge` in `src/embed.rs` (`objc2-core-ml` on CPU_AND_GPU, `tokenizers` with pure-Rust `fancy-regex`, compiled `.mlmodelc` cached beside the package) + `scripts/convert_bge.py` (writes `.mlpackage`, `tokenizer.json`, `reference.json` to `~/Library/Application Support/mailsearch/models`). Parity: token ids identical to Python on 8 fixed texts; cosine vs fp32 torch >= 0.999999. Load 0.35 s. Throughput on 1,024 real chunks: ~480-530 chunks/s on GPU (tokenize 0.11 s, model 1.87 s); CPU only 220, ALL 419, CPU_AND_NE 237. The spike's 995/s did not reproduce: Python on the same day gives 489/s, so Rust matches Python. Full store (~232k chunks) ~8 min first run. `cargo test --release bge_parity -- --ignored --nocapture`, `bge_throughput`
-5. [ ] `NlContextual` embedder (`objc2-natural-language`, mean-pooled); never call `requestAssets` automatically
-6. [ ] Schema `chunks(id, key, ord)` + `vecs` vec0, key = Message-ID (embed once despite Gmail labels); `embed::sync` (resumable, orphan cleanup); `mailsearch embed [--rebuild]`; hook into `index`/`watch`; cut chunks by tokens
-7. [ ] Retrieval eval on ~20 known queries (gitignored local file): bge vs NL, seq 128 vs 256; pick the default; record numbers (no mail content) in RESULTS.md
-8. [ ] Semantic + hybrid (RRF, k = 60) in `db::search`; snippet = best chunk; CLI `search --mode`; MCP `mode`; TUI semantic mode
-9. [ ] `mailsearch answer` (hybrid top 5 -> on-device model, cites [n], always shows results); TUI Ctrl-A; PCC guard test
-10. [ ] Docs: README (semantic search, answer, model install, disk use, first-run time), privacy §1.1, `semantic.*` and `answer.*` config keys
+5. [x] `NlContextual` embedder (`objc2-natural-language`, mean-pooled, 512 dims, max 256 tokens); never calls `requestAssets`. Loads offline in 0.07-0.6 s; ~113 texts/s (one at a time). Ranks "invoice"~"hotel booking" (0.865) above "invoice"~"payment" (0.851): token vectors are not sentence embeddings. `cargo test --release nl_contextual -- --ignored --nocapture`
+6. [x] Schema `chunks(id, key, ord)` + `vecs` vec0 (`db::ensure_vectors`, embedder + dim in `meta`), key = Message-ID or `#rowid` (`db::KEY_SQL`); `embed::sync` (64 messages per transaction, orphan cleanup); `mailsearch embed [--rebuild]`; `index`/`watch` embed new mail when `semantic.enabled`; `index --rebuild` drops vectors too; `semantic.*` config. Not done: cutting chunks by tokens (the word budget fits 256 tokens for ~91% of chunks; the tokenizer truncates the rest)
+7. [x] Retrieval eval (`embed::tests::retrieval_eval`): known-item test on 1,000 real messages (subject -> body). MRR bge-256 0.611, bge-128 0.617, Apple NL 0.183. Default stays bge-small seq 256 (128 truncates most chunks). Full store embedded: 54,037 messages, 232,284 chunks, 581 s. Your own queries: add `~/.config/mailsearch/eval.tsv` (query<TAB>Message-ID, private) and rerun. See spikes/ane/RESULTS.md
+8. [x] Semantic + hybrid (RRF, k = 60) in `db::search` (shared filters via `push_filters`); snippet = best chunk; bge query prefix; CLI `search --mode`; MCP `search_mail` `mode`; TUI Semantic mode (Tab, only when `semantic.enabled`; worker keeps the model loaded). Tests: `embed::tests::vectors_follow_messages` (label copies embedded once, filters, hybrid order, deleted mail never matches, embedder change needs rebuild)
+9. [x] `mailsearch answer` (ask-parsed words + hybrid, top `answer.max_messages` -> on-device model with numbered best-chunk sources, cites [n], always prints the results, `--json`); TUI Ctrl-A (model on a background thread, answer in the preview pane); PCC guard test (step 3). `src/answer.rs`
+10. [x] Docs: README §1.1 privacy (on-device only, never PCC, no run-time downloads, re-verified with network denied incl. air-gap copy), §3 requirements, §6.6 search by meaning, §7.3 answer, TUI/MCP/config/performance/limits/model choice/reference; docs/index.html; config.example.yaml
 - [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
 
 ## Phase 3: plain-English requests
