@@ -157,7 +157,7 @@ impl Query {
         Self { fts: None, regex: None, field: cfg.default_field, mailbox: None, since: None, until: None, weekday: None, hours: None, limit: cfg.limit, sort: cfg.sort }
     }
 
-    /// A mailbox, date, or time filter can be used without search text.
+    /// A mailbox, date, or time filter, or a newest-first sort (bounded by `limit`), can be used without search text.
     pub fn is_empty(&self) -> bool {
         let blank = |s: &Option<String>| s.as_deref().is_none_or(|s| s.trim().is_empty());
         blank(&self.fts)
@@ -167,6 +167,7 @@ impl Query {
             && self.until.is_none()
             && self.weekday.is_none()
             && self.hours.is_none()
+            && self.sort != Sort::Date
     }
 }
 
@@ -477,6 +478,17 @@ mod tests {
 
     fn q(fts: Option<&str>, regex: Option<&str>) -> Query {
         Query { fts: fts.map(Into::into), regex: regex.map(Into::into), ..Query::new(&SearchCfg::default()) }
+    }
+
+    #[test]
+    fn newest_without_filters() {
+        let (_d, c) = db();
+        let mut query = q(None, None);
+        assert!(search(&c, &query).is_err());
+        (query.sort, query.limit) = (Sort::Date, 1);
+        let hits = search(&c, &query).unwrap();
+        let newest: i64 = c.query_row("SELECT max(date) FROM msgs", [], |r| r.get(0)).unwrap();
+        assert_eq!((hits.len(), hits[0].date), (1, newest));
     }
 
     #[test]

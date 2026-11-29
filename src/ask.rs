@@ -605,6 +605,9 @@ mod tests {
         assert_eq!((a.fts.as_deref(), a.limit), (Some("from:Bob rent"), 3));
         assert_eq!(p("the most recent email from acme").limit, 1);
         assert_eq!(p("newest one from acme").limit, 1);
+        let a = p("last email");
+        assert!(a.fts.is_none() && !a.is_empty());
+        assert_eq!(explain(&a, "%Y-%m-%d"), "newest 1");
         assert_eq!(p("latest two received messages from Bob").limit, 2);
         // "last" in time phrases is unchanged.
         let a = p("from acme last 3 days");
