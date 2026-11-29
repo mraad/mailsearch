@@ -1,4 +1,5 @@
-//! Interactive search: query box, result list, message preview. Single thread, search-as-you-type.
+//! Interactive search: query box, result list, message preview. Search-as-you-type; searches run on
+//! a worker thread so key handling never waits on SQLite.
 
 use crate::config::Config;
 use crate::db::{self, HL_END, HL_START};
@@ -10,6 +11,8 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 use regex::Regex;
+use std::path::Path;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -18,9 +21,50 @@ enum Mode {
     Regex,
 }
 
+/// Search worker with its own read-only connection. Only the newest request runs; a new request
+/// interrupts the one in flight (a one-letter prefix can take ~0.5 s to rank).
+struct Searcher {
+    tx: mpsc::Sender<(u64, db::Query)>,
+    rx: mpsc::Receiver<(u64, Result<Vec<db::Hit>>, Duration)>,
+    interrupt: rusqlite::InterruptHandle,
+}
+
+impl Searcher {
+    fn spawn(db_path: &Path) -> Result<Self> {
+        let conn = db::open_ro(db_path)?;
+        let interrupt = conn.get_interrupt_handle();
+        let (tx, req_rx) = mpsc::channel::<(u64, db::Query)>();
+        let (res_tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(mut req) = req_rx.recv() {
+                while let Ok(newer) = req_rx.try_recv() {
+                    req = newer;
+                }
+                let t = Instant::now();
+                let res = db::search(&conn, &req.1);
+                if res_tx.send((req.0, res, t.elapsed())).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self { tx, rx, interrupt })
+    }
+}
+
+/// The request whose result the UI is waiting for.
+struct Pending {
+    id: u64,
+    query: db::Query,
+    text: String,
+    mode: Mode,
+}
+
 struct App<'a> {
     cfg: &'a Config,
     conn: rusqlite::Connection,
+    searcher: Searcher,
+    next_id: u64,
+    pending: Option<Pending>,
     query: String,
     mode: Mode,
     hits: Vec<db::Hit>,
@@ -77,10 +121,15 @@ fn spans(s: &str, hl: Option<&Regex>, base: Style) -> Line<'static> {
 }
 
 impl<'a> App<'a> {
+    /// Hand the current query to the worker; results arrive in `poll_results`.
     fn search(&mut self) {
         self.dirty = None;
-        let q = self.query.trim();
+        if self.pending.is_some() {
+            self.searcher.interrupt.interrupt();
+        }
+        let q = self.query.trim().to_string();
         if q.is_empty() {
+            self.pending = None;
             self.hits.clear();
             self.status.clear();
             self.hl = None;
@@ -90,21 +139,41 @@ impl<'a> App<'a> {
         match self.mode {
             // Prefix-match the word being typed so results appear before it is complete.
             Mode::Fts if q.ends_with(|c: char| c.is_alphanumeric()) => query.fts = Some(format!("{q}*")),
-            Mode::Fts => query.fts = Some(q.to_string()),
-            Mode::Regex => query.regex = Some(q.to_string()),
+            Mode::Fts => query.fts = Some(q.clone()),
+            Mode::Regex => query.regex = Some(q.clone()),
         }
-        let t = Instant::now();
-        match db::search(&self.conn, &query) {
-            Ok(h) => {
-                self.hits = h;
-                self.status = format!("{} hits, {} ms", self.hits.len(), t.elapsed().as_millis());
-                self.list.select(if self.hits.is_empty() { None } else { Some(0) });
-                self.hl = highlighter(q, self.mode);
-                self.preview = None;
-                self.scroll = 0;
+        self.send(Pending { id: 0, query, text: q, mode: self.mode });
+    }
+
+    fn send(&mut self, mut p: Pending) {
+        self.next_id += 1;
+        p.id = self.next_id;
+        if self.searcher.tx.send((p.id, p.query.clone())).is_err() {
+            self.status = "search worker stopped".into();
+            return;
+        }
+        self.status = "searching…".into();
+        self.pending = Some(p);
+    }
+
+    /// Apply the result of the newest request; drop results of older ones.
+    fn poll_results(&mut self) {
+        while let Ok((id, res, took)) = self.searcher.rx.try_recv() {
+            let Some(p) = self.pending.take_if(|p| p.id == id) else { continue };
+            match res {
+                Ok(h) => {
+                    self.hits = h;
+                    self.status = format!("{} hits, {} ms", self.hits.len(), took.as_millis());
+                    self.list.select(if self.hits.is_empty() { None } else { Some(0) });
+                    self.hl = highlighter(&p.text, p.mode);
+                    self.preview = None;
+                    self.scroll = 0;
+                }
+                // An interrupt meant for an older query can land on this one; run it again.
+                Err(e) if format!("{e:#}").contains("interrupt") => self.send(p),
+                // Keep old results while the user is mid-way through a query.
+                Err(e) => self.status = format!("{e:#}"),
             }
-            // Keep old results while the user is mid-way through a query.
-            Err(e) => self.status = format!("{e:#}"),
         }
     }
 
@@ -270,11 +339,15 @@ fn snippet_line(s: &str) -> Line<'static> {
 fn event_loop(term: &mut DefaultTerminal, app: &mut App) -> Result<()> {
     let debounce = Duration::from_millis(app.cfg.tui.debounce_ms);
     loop {
+        app.poll_results();
         term.draw(|f| app.draw(f))?;
-        let wait = match app.dirty {
+        let mut wait = match app.dirty {
             Some(t) => debounce.saturating_sub(t.elapsed()),
             None => Duration::from_secs(3600),
         };
+        if app.pending.is_some() {
+            wait = wait.min(Duration::from_millis(20)); // check for the worker's result
+        }
         if event::poll(wait)? {
             if let Event::Key(k) = event::read()?
                 && k.kind != KeyEventKind::Release
@@ -296,6 +369,9 @@ pub fn run(cfg: &Config) -> Result<()> {
     let mut app = App {
         cfg,
         conn,
+        searcher: Searcher::spawn(&cfg.db_path())?,
+        next_id: 0,
+        pending: None,
         query: String::new(),
         mode: Mode::Fts,
         hits: vec![],
@@ -316,6 +392,65 @@ pub fn run(cfg: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app_with_db(cfg: &Config) -> App<'_> {
+        App {
+            cfg,
+            conn: db::open_ro(&cfg.db_path()).unwrap(),
+            searcher: Searcher::spawn(&cfg.db_path()).unwrap(),
+            next_id: 0,
+            pending: None,
+            query: String::new(),
+            mode: Mode::Fts,
+            hits: vec![],
+            list: ListState::default(),
+            status: String::new(),
+            dirty: None,
+            hl: None,
+            preview: None,
+            scroll: 0,
+            keys: [KeyCode::Enter, KeyCode::Tab, KeyCode::Esc],
+        }
+    }
+
+    fn wait(app: &mut App) {
+        let t = Instant::now();
+        while app.pending.is_some() && t.elapsed() < Duration::from_secs(5) {
+            app.poll_results();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.pending.is_none(), "no result: {}", app.status);
+    }
+
+    #[test]
+    fn worker_search_and_newest_query_wins() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = Config { db_path: d.path().join("i.db").to_str().unwrap().into(), ..Config::default() };
+        let c = db::open_rw(&cfg.db_path(), &cfg.index.tokenizer, false).unwrap();
+        for (i, subj) in ["Invoice March", "Lunch plans"].iter().enumerate() {
+            let p = crate::emlx::Parsed { msgid: format!("{i}@x"), subject: subj.to_string(), body: "hello".into(), ..Default::default() };
+            db::upsert(&c, &format!("/{i}.emlx"), 1, 1, "INBOX", Some(&p)).unwrap();
+        }
+        let mut app = app_with_db(&cfg);
+        app.query = "invo".into();
+        app.search();
+        assert_eq!(app.status, "searching…", "search must not block the caller");
+        wait(&mut app);
+        assert_eq!(app.hits.len(), 1);
+        assert_eq!(app.hits[0].subject, "Invoice March");
+
+        app.query = "inv".into();
+        app.search();
+        app.query = "lun".into();
+        app.search();
+        wait(&mut app);
+        assert_eq!(app.hits.len(), 1);
+        assert_eq!(app.hits[0].subject, "Lunch plans", "older result must not overwrite newer");
+
+        app.query.clear();
+        app.search();
+        assert!(app.hits.is_empty() && app.pending.is_none());
+    }
 
     #[test]
     fn keys() {

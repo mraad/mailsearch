@@ -271,7 +271,7 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
   <tr><td>Ctrl-U</td><td>Clear the query</td></tr>
   <tr><td>Esc / Ctrl-C</td><td>Quit</td></tr>
 </table>
-<p>The query box border shows the hit count and the search time in ms. If a query is incomplete (for example an open quote), the border shows the error and the old results stay. The preview shows the first 2,000 body lines.</p>
+<p>Searches run on a separate thread. Keys are handled at once, also while a search runs. A new query stops the search in progress. The query box border shows <code>searching…</code>, then the hit count and the search time in ms. If a query is incomplete (for example an open quote), the border shows the error and the old results stay. The preview shows the first 2,000 body lines.</p>
 
 <h3 id="usage-agents">AI agents</h3>
 <p>Add <code>--json</code>. <code>search</code> writes one JSON object per line. Highlight markers are removed.</p>
@@ -323,7 +323,7 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
   <tr><td><code>invalid config ...: unknown field ...</code></td><td>Typing error in a config key.</td><td>Use the key names in <a href="#configuration">Configuration</a>.</td></tr>
   <tr><td><code>no result #N in the last search</code></td><td><code>show N</code> or <code>open N</code> with N larger than the last result list.</td><td>Run the search again, or pass a Message-ID.</td></tr>
   <tr><td><code>failed</code> count above 0 in the sync line</td><td>Files with no mail headers, for example Exchange calendar items. Each is logged as <code>skip PATH: reason</code>.</td><td>No action. These files are not mail.</td></tr>
-  <tr><td>The TUI stops for about 1 s on the first letter</td><td>The automatic prefix (<code>a*</code>) matches almost all messages, and ranking takes time.</td><td>Continue to type. Longer prefixes take less than 0.1 s.</td></tr>
+  <tr><td>Results take about 0.5 s to show after the first letter</td><td>The automatic prefix (<code>a*</code>) matches almost all messages, and ranking takes time. Typing is not blocked: searches run on a separate thread, and a new key stops the old search.</td><td>Continue to type. Longer prefixes take less than 0.1 s.</td></tr>
   <tr><td>A message is in Mail but not in results</td><td>It is in an excluded mailbox, or <code>watch</code> is not running.</td><td>Examine <code>exclude_mailboxes</code>. Run <code>mailsearch index</code>.</td></tr>
   <tr><td>Results show messages that were deleted</td><td>No sync ran after the delete.</td><td>Run <code>mailsearch index</code>, or start the launchd service.</td></tr>
 </table>

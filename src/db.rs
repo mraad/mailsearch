@@ -114,7 +114,8 @@ pub fn upsert(conn: &Connection, path: &str, mtime: i64, size: i64, mailbox: &st
 }
 
 pub fn count(conn: &Connection) -> Result<i64> {
-    Ok(conn.query_row("SELECT count(*) FROM msgs", [], |r| r.get(0))?)
+    // msgs_docsize: FTS5 shadow table, one small row per message. count(*) on msgs reads every body.
+    Ok(conn.query_row("SELECT count(*) FROM msgs_docsize", [], |r| r.get(0))?)
 }
 
 #[derive(Debug, Clone)]
