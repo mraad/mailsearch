@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Install: see README "Keep it in sync". __HOME__ is replaced at install time. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.mailsearch</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.cargo/bin/mailsearch</string>
+    <string>watch</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+  <key>LowPriorityIO</key><true/>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/mailsearch.log</string>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/mailsearch.log</string>
+</dict>
+</plist>

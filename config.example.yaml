@@ -1,0 +1,48 @@
+# mailsearch configuration. Every key is optional; these are the defaults.
+# Location: ~/.config/mailsearch/config.yaml (or --config / $MAILSEARCH_CONFIG).
+# CLI flags override values here. Unknown keys are rejected.
+
+# Apple Mail store. Unset (null) = auto-detect newest ~/Library/Mail/V*.
+mail_root: null
+db_path: ~/Library/Application Support/mailsearch/index.db
+
+# Globs on the mailbox name as shown in results (e.g. "INBOX", "[Gmail]/All Mail").
+# Empty include = all mailboxes. Changes apply on the next index/watch reconcile.
+include_mailboxes: []
+exclude_mailboxes: ["*Junk*", "*Trash*", "*Spam*", "*Deleted Items*"]
+
+index:
+  threads: 0                   # parser threads; 0 = all cores
+  batch_size: 500              # messages per write transaction
+  max_body_bytes: 1048576      # body text kept per message
+  tokenizer: "unicode61 remove_diacritics 2"   # change => run `mailsearch index --rebuild`
+
+watch:
+  debounce_ms: 2000            # wait for Mail to finish writing before syncing
+  reconcile_on_start: true     # full sync before watching, catches missed changes
+
+search:
+  limit: 50
+  default_field: any           # field for --regex: any | body | subject | from | to | cc
+  sort: rank                   # rank | date
+
+output:
+  json: false                  # same as --json
+  color: auto                  # auto | always | never
+  date_format: "%Y-%m-%d %H:%M"
+
+tui:
+  debounce_ms: 100             # search delay after the last keystroke
+  preview: true
+  keys:
+    open: enter                # named key (enter, tab, esc, f1..f12) or one character
+    toggle_mode: tab
+    quit: esc
+
+mcp:
+  enabled_tools: [search_mail, get_message, open_in_mail]
+  max_limit: 200
+
+semantic:                      # phase 2, ignored in v1
+  enabled: false
+  model: bge-small-en-v1.5
