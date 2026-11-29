@@ -8,7 +8,7 @@
 //! next to a day or year number; a bare "march" or "may" stays a keyword.
 
 use crate::db::Query;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, TimeZone};
 
 const WEEKDAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
@@ -401,6 +401,11 @@ pub fn parse(prompt: &str, now: DateTime<Local>, mut base: Query) -> Result<Quer
         i += 1;
     }
     let mut q = Query { fts: (!terms.is_empty()).then(|| terms.join(" ")), since, until, weekday: wday, hours, ..base };
+    // Judge the request, not the configured sort: with `search.sort: date`, filler words alone
+    // would otherwise list the newest mail.
+    if newest.is_none() && !q.has_filters() {
+        bail!("no search words or dates found in the request");
+    }
     if let Some(n) = newest {
         (q.sort, q.limit) = (crate::config::Sort::Date, n);
     }
@@ -619,6 +624,14 @@ mod tests {
     fn explain_forms() {
         assert_eq!(explain(&p("invoice past week"), "%Y-%m-%d"), "invoice · since 2026-11-22");
         assert_eq!(explain(&p("2 weeks ago"), "%Y-%m-%d"), "2026-11-15 – 2026-11-21");
-        assert_eq!(explain(&p("the"), "%Y-%m-%d"), "(nothing to search)");
+    }
+
+    #[test]
+    fn filler_only_request_is_an_error_whatever_the_configured_sort() {
+        for sort in [crate::config::Sort::Rank, crate::config::Sort::Date] {
+            let base = Query { sort, ..Query::new(&crate::config::SearchCfg::default()) };
+            let err = parse("find the emails", now(), base).unwrap_err();
+            assert_eq!(err.to_string(), "no search words or dates found in the request");
+        }
     }
 }
