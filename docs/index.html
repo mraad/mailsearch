@@ -228,7 +228,7 @@ Last updated: 2026-11-29</p>
   <tr><td><code>tui.debounce_ms</code></td><td>integer, ms</td><td><code>100</code></td><td>Search delay after the last keystroke.</td></tr>
   <tr><td><code>tui.preview</code></td><td>boolean</td><td><code>true</code></td><td>Show the message preview pane.</td></tr>
   <tr><td><code>tui.keys.open</code></td><td>key name</td><td><code>enter</code></td><td>Open the selected message in Mail.</td></tr>
-  <tr><td><code>tui.keys.toggle_mode</code></td><td>key name</td><td><code>tab</code></td><td>Switch between search and regex mode.</td></tr>
+  <tr><td><code>tui.keys.toggle_mode</code></td><td>key name</td><td><code>tab</code></td><td>Cycle the mode: search, regex, ask.</td></tr>
   <tr><td><code>tui.keys.quit</code></td><td>key name</td><td><code>esc</code></td><td>Quit. Key names: <code>enter</code>, <code>tab</code>, <code>esc</code>, <code>backtab</code>, <code>f1</code>..<code>f12</code>, or one character.</td></tr>
   <tr><td><code>mcp.enabled_tools</code></td><td>list</td><td><code>[search_mail, get_message, open_in_mail]</code></td><td>MCP tools to offer. Tools not in the list are removed.</td></tr>
   <tr><td><code>mcp.max_limit</code></td><td>integer</td><td><code>200</code></td><td>Upper limit for the <code>limit</code> argument of <code>search_mail</code>.</td></tr>
@@ -284,12 +284,13 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <table>
   <tr><th>Key</th><th>Action</th></tr>
   <tr><td>Enter</td><td>Open the selected message in Mail</td></tr>
-  <tr><td>Tab</td><td>Switch between search and regex mode</td></tr>
+  <tr><td>Tab</td><td>Cycle the mode: search, regex, ask</td></tr>
   <tr><td>Up / Down</td><td>Select a result</td></tr>
   <tr><td>PgUp / PgDn</td><td>Scroll the preview 10 lines</td></tr>
   <tr><td>Ctrl-U</td><td>Clear the query</td></tr>
   <tr><td>Esc / Ctrl-C</td><td>Quit</td></tr>
 </table>
+<p>In ask mode, type a plain-English request, as for <code>ask</code> (see <a href="#usage-ask">Plain-English requests</a>). The border shows the parsed query, then the hit count, for example <code>from:acme invoice · since 2026-06-02 · 3 hits, 3 ms</code>.</p>
 <p>Searches run on a separate thread. Keys are handled at once, also while a search runs. A new query stops the search in progress. The query box border shows <code>searching…</code>, then the hit count and the search time in ms. If a query is incomplete (for example an open quote), the border shows the error and the old results stay. The preview shows the first 2,000 body lines.</p>
 
 <h3 id="usage-agents">AI agents</h3>

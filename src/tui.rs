@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 enum Mode {
     Fts,
     Regex,
+    /// Plain-English request, parsed by `ask::parse`.
+    Ask,
 }
 
 /// Search worker with its own read-only connection. Only the newest request runs; a new request
@@ -55,8 +57,11 @@ impl Searcher {
 struct Pending {
     id: u64,
     query: db::Query,
+    /// Highlight source: the query text, or the parsed FTS terms in ask mode.
     text: String,
     mode: Mode,
+    /// Ask mode: the parsed query shown in the status line.
+    label: Option<String>,
 }
 
 struct App<'a> {
@@ -99,7 +104,7 @@ fn parse_key(s: &str) -> Result<KeyCode> {
 fn highlighter(query: &str, mode: Mode) -> Option<Regex> {
     match mode {
         Mode::Regex => db::build_regex(query).ok(),
-        Mode::Fts => db::terms_regex(query),
+        Mode::Fts | Mode::Ask => db::terms_regex(query),
     }
 }
 
@@ -136,13 +141,27 @@ impl<'a> App<'a> {
             return;
         }
         let mut query = db::Query::new(&self.cfg.search);
+        let (mut text, mut label) = (q.clone(), None);
         match self.mode {
-            // Prefix-match the word being typed so results appear before it is complete.
-            Mode::Fts if q.ends_with(|c: char| c.is_alphanumeric()) => query.fts = Some(format!("{q}*")),
-            Mode::Fts => query.fts = Some(q.clone()),
+            Mode::Fts => query.fts = Some(prefix_last(&q)),
             Mode::Regex => query.regex = Some(q.clone()),
+            Mode::Ask => {
+                let a = crate::ask::parse(&q, chrono::Local::now());
+                let shown = crate::ask::explain(&a, "%Y-%m-%d");
+                if a.fts.is_none() && a.since.is_none() && a.until.is_none() {
+                    self.pending = None;
+                    self.hits.clear();
+                    self.hl = None;
+                    self.status = shown;
+                    return;
+                }
+                text = a.fts.clone().unwrap_or_default();
+                query.fts = a.fts.as_deref().map(prefix_last);
+                (query.since, query.until) = (a.since, a.until);
+                label = Some(shown);
+            }
         }
-        self.send(Pending { id: 0, query, text: q, mode: self.mode });
+        self.send(Pending { id: 0, query, text, mode: self.mode, label });
     }
 
     fn send(&mut self, mut p: Pending) {
@@ -163,7 +182,11 @@ impl<'a> App<'a> {
             match res {
                 Ok(h) => {
                     self.hits = h;
-                    self.status = format!("{} hits, {} ms", self.hits.len(), took.as_millis());
+                    let stats = format!("{} hits, {} ms", self.hits.len(), took.as_millis());
+                    self.status = match &p.label {
+                        Some(l) => format!("{l} · {stats}"),
+                        None => stats,
+                    };
                     self.list.select(if self.hits.is_empty() { None } else { Some(0) });
                     self.hl = highlighter(&p.text, p.mode);
                     self.preview = None;
@@ -219,6 +242,7 @@ impl<'a> App<'a> {
         let mode = match self.mode {
             Mode::Fts => " Search ",
             Mode::Regex => " Regex ",
+            Mode::Ask => " Ask ",
         };
         let input = Paragraph::new(self.query.as_str())
             .block(Block::bordered().title(mode.bold()).title_bottom(Line::from(format!(" {} ", self.status)).right_aligned()));
@@ -263,7 +287,7 @@ impl<'a> App<'a> {
         let k = &self.cfg.tui.keys;
         f.render_widget(
             Line::from(format!(
-                " {}: open in Mail  {}: search/regex  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  {}: quit",
+                " {}: open in Mail  {}: search/regex/ask  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  {}: quit",
                 k.open, k.toggle_mode, k.quit
             ))
             .dim(),
@@ -296,7 +320,11 @@ impl<'a> App<'a> {
                 }
             }
             c if c == toggle => {
-                self.mode = if self.mode == Mode::Fts { Mode::Regex } else { Mode::Fts };
+                self.mode = match self.mode {
+                    Mode::Fts => Mode::Regex,
+                    Mode::Regex => Mode::Ask,
+                    Mode::Ask => Mode::Fts,
+                };
                 self.dirty = Some(Instant::now());
             }
             KeyCode::Up => self.step(-1),
@@ -318,6 +346,17 @@ impl<'a> App<'a> {
             _ => {}
         }
         true
+    }
+}
+
+/// Prefix-match the word being typed so results appear before it is complete.
+/// Leaves phrases, `col:`-only input and trailing operators alone.
+fn prefix_last(q: &str) -> String {
+    let last = q.split_whitespace().last().unwrap_or("");
+    if q.ends_with(|c: char| c.is_alphanumeric()) && !matches!(last, "AND" | "OR" | "NOT") {
+        format!("{q}*")
+    } else {
+        q.to_string()
     }
 }
 
@@ -450,6 +489,27 @@ mod tests {
         app.query.clear();
         app.search();
         assert!(app.hits.is_empty() && app.pending.is_none());
+
+        app.mode = Mode::Ask;
+        app.query = "the email about lun".into();
+        app.search();
+        wait(&mut app);
+        assert_eq!(app.hits.len(), 1, "{}", app.status);
+        assert_eq!(app.hits[0].subject, "Lunch plans");
+        assert!(app.status.starts_with("lun · 1 hits"), "{}", app.status);
+
+        app.query = "the email about".into();
+        app.search();
+        assert!(app.hits.is_empty() && app.pending.is_none());
+        assert_eq!(app.status, "(nothing to search)");
+    }
+
+    #[test]
+    fn prefix_rules() {
+        assert_eq!(prefix_last("invo"), "invo*");
+        assert_eq!(prefix_last("invoice NOT"), "invoice NOT");
+        assert_eq!(prefix_last("\"pay invoice\""), "\"pay invoice\"");
+        assert_eq!(prefix_last("from:acme"), "from:acme*");
     }
 
     #[test]
