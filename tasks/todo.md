@@ -16,7 +16,7 @@
 
 ## Verified
 
-- [x] 49 unit tests, clippy clean
+- [x] 50 unit tests, clippy clean
 - [x] Real store (2026-11-29, Trash included): ~67,000 messages indexed in 24.8 s; no-op sync 1.0 s; index ~970 MiB
 - [x] Recall vs raw `rg` on 2 words: equal (HTML parts always indexed; only miss is an img alt attribute)
 - [x] Watch: add/delete visible in ~0.4 s (300 ms debounce), on a scratch store
@@ -40,7 +40,13 @@
   - Keep CoreML only if it wins on speed or power; CPU stays the fallback
 - [ ] Fallback if bge-small maps poorly to the ANE: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare retrieval quality with bge-small on ~20 known queries
 - [ ] Not ANE work (decided): FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU
-- [ ] Schema: `vecs` vec0 table keyed by `msgs` rowid; delete in the same transaction as `msgs`
+- [x] Word stems for FTS: default tokenizer is `porter unicode61 remove_diacritics 2` ("invoices" finds "invoice"); highlights use a rough stem
+- [ ] Chunking: split subject + body into ~256-token chunks with ~32-token overlap; 368/512 spike messages exceeded 256 tokens and lost their tail
+  - Chunk on paragraph boundaries first, then sentences, then tokens; drop quoted reply text (`>` lines) and signatures before chunking
+  - Measure chunks per message on the real store; estimate disk (chunks x 384 x 4 bytes) and first-run time at ~1,000 chunks/s (GPU)
+  - Cap chunks per message (e.g. 16) so huge newsletters do not dominate
+- [ ] Schema: `chunks(id, msg_rowid, ord)` + `vecs` vec0 table keyed by chunk id; delete a message's chunks and vectors in the same transaction as `msgs`
+- [ ] Ranking: message score = best chunk score (max), then hybrid with bm25 via reciprocal rank fusion; snippet = best chunk
 - [ ] Backfill command `mailsearch embed` (resumable, batched, progress)
 - [ ] Hook embedding into `index` / `watch` for new messages
 - [ ] `search --semantic`, then hybrid (reciprocal rank fusion of bm25 + vector rank)

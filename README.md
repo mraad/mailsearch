@@ -148,7 +148,15 @@ scanned 67100 added 67100 updated 0 deleted 0 failed 113 | 66987 messages in 24.
 | `failed` | Files that are not mail (logged as `skip PATH: reason`) |
 | `messages` | Messages in the index after the sync |
 
-### 4.5 Optional: write a config file
+### 4.5 Upgrade from an earlier version
+
+The default tokenizer changed to `porter` (word stems). An index made with the old tokenizer still answers searches, but without word stems. `index` and `watch` stop with the error `index uses tokenizer ... but config says ...`.
+
+1. Run `mailsearch index --rebuild`
+
+The rebuild takes about 30 seconds for 67,000 messages.
+
+### 4.6 Optional: write a config file
 
 1. Run `mailsearch config init`
 
@@ -227,6 +235,7 @@ In a terminal, matches show in bold yellow.
 | `from:bob` | Column filter. Columns: `from`, `to`, `cc`, `subject`, `body`. |
 | `a OR b`, `a NOT b`, `(a OR b) AND c` | Operators. Write them in capital letters. |
 | `alice@x.com`, `foo-bar` | Words with punctuation become phrases automatically, so they work as typed. |
+| `invoices` | Also finds `invoice` and `invoiced`. The index keeps English word stems (Porter stemmer). |
 | `cafe` | Also finds `café`. The index removes accents. |
 
 ### 6.3 Search with a regex
@@ -437,7 +446,7 @@ Rules:
 | `index.threads` | integer | `0` | Parser threads. 0 means all cores. |
 | `index.batch_size` | integer | `500` | Messages per write transaction |
 | `index.max_body_bytes` | integer (bytes) | `1048576` | Body text kept per message |
-| `index.tokenizer` | string | `unicode61 remove_diacritics 2` | FTS5 tokenizer. A change needs `mailsearch index --rebuild`. |
+| `index.tokenizer` | string | `porter unicode61 remove_diacritics 2` | FTS5 tokenizer. `porter` adds English word stems. A change needs `mailsearch index --rebuild`. |
 | `watch.debounce_ms` | integer (ms) | `2000` | Wait time after the last file change before a sync |
 | `watch.reconcile_on_start` | boolean | `true` | Run a full sync when `watch` starts. This catches changes made while it was stopped. |
 | `search.limit` | integer | `50` | Maximum results |
@@ -506,6 +515,7 @@ Recall check (2026-11-29): two test words were searched. mailsearch found the sa
 
 - Attachment contents (PDF, DOCX) are not indexed.
 - Snippets and highlights do not remove accents. `cafe` finds `café`, but does not highlight it.
+- Word stems are not dictionary forms. `paying` does not find `payment`, and `paid` does not find `pay`. Stemming is for English only.
 - Each `watch` sync walks the full Mail store (about 1 second). This is an accepted shortcut.
 - Account names are not shown. A mailbox name does not include its account.
 - `ask` understands English month names only. Times use the time zone of this Mac.
@@ -577,7 +587,7 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
 CREATE VIRTUAL TABLE msgs USING fts5(
     "from", "to", cc, subject, body,
     date UNINDEXED, msgid UNINDEXED, mailbox UNINDEXED, path UNINDEXED,
-    tokenize='unicode61 remove_diacritics 2');           -- msgs.rowid = files.id
+    tokenize='porter unicode61 remove_diacritics 2');    -- msgs.rowid = files.id
 ```
 
 The database uses WAL mode (write-ahead log). Readers do not block the writer.
@@ -604,7 +614,7 @@ The database uses WAL mode (write-ahead log). Readers do not block the writer.
 ## 15. Development
 
 ```sh
-cargo test                    # 49 unit tests
+cargo test                    # 50 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release
 ```

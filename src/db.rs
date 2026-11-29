@@ -271,12 +271,18 @@ pub fn terms_regex(q: &str) -> Option<Regex> {
         })
         .map(|t| t.trim_matches(|c: char| matches!(c, '"' | '*' | '(' | ')')))
         .filter(|t| !t.is_empty())
-        .map(regex::escape)
+        .map(|t| regex::escape(rough_stem(t)))
         .collect();
     if terms.is_empty() {
         return None;
     }
     build_regex(&format!(r"\b(?:{})", terms.join("|"))).ok()
+}
+
+/// Drop one common English ending so a highlight matches the forms the porter tokenizer finds:
+/// "invoices" -> "invoic" (prefix-matches invoice, invoiced). Keeps at least 3 characters.
+fn rough_stem(w: &str) -> &str {
+    ["ing", "ed", "es", "s"].iter().find_map(|x| w.strip_suffix(x).filter(|s| s.chars().count() >= 3)).unwrap_or(w)
 }
 
 /// ~`width` chars around the first match, with highlight markers. Only the window is copied.
@@ -434,7 +440,7 @@ mod tests {
 
     fn db() -> (tempfile::TempDir, Connection) {
         let d = tempfile::tempdir().unwrap();
-        let c = open_rw(&d.path().join("i.db"), "unicode61 remove_diacritics 2", false).unwrap();
+        let c = open_rw(&d.path().join("i.db"), &crate::config::IndexCfg::default().tokenizer, false).unwrap();
         upsert(&c, "/a.emlx", 1, 1, "INBOX", Some(&p("a@x", "Alice <alice@x.com>", "Invoice March", "Please pay invoice 4711 by Friday", 100))).unwrap();
         upsert(&c, "/b.emlx", 1, 1, "INBOX", Some(&p("b@x", "Bob <bob@y.org>", "Lunch", "Café at noon? résumé attached", 200))).unwrap();
         upsert(&c, "/b2.emlx", 1, 1, "[Gmail]/All Mail", Some(&p("b@x", "Bob <bob@y.org>", "Lunch", "Café at noon? résumé attached", 200))).unwrap();
@@ -454,6 +460,17 @@ mod tests {
         assert_eq!(search(&c, &q(Some("from:bob"), None)).unwrap()[0].msgid, "b@x");
         assert_eq!(search(&c, &q(Some("subject:pay"), None)).unwrap().len(), 0);
         assert_eq!(search(&c, &q(Some("cafe resume"), None)).unwrap().len(), 1, "diacritics folded");
+    }
+
+    #[test]
+    fn porter_default_matches_plurals_and_highlights_them() {
+        let (_d, c) = db();
+        let h = search(&c, &q(Some("invoices"), None)).unwrap();
+        assert_eq!(h.len(), 1, "invoices finds 'invoice'");
+        assert!(h[0].snippet.contains(&format!("{HL_START}Invoic")), "{}", h[0].snippet);
+        assert_eq!(search(&c, &q(Some("paid"), None)).unwrap().len(), 0, "stems, not dictionary forms: paid != pay");
+        let re = terms_regex("invoices paying").unwrap();
+        assert!(re.is_match("Invoice") && re.is_match("pay"));
     }
 
     #[test]
@@ -509,7 +526,7 @@ mod tests {
     fn weekday_and_hour_filters() {
         use chrono::TimeZone;
         let d = tempfile::tempdir().unwrap();
-        let c = open_rw(&d.path().join("i.db"), "unicode61 remove_diacritics 2", false).unwrap();
+        let c = open_rw(&d.path().join("i.db"), &crate::config::IndexCfg::default().tokenizer, false).unwrap();
         let at = |day: u32, h: u32| chrono::Local.with_ymd_and_hms(2026, 11, day, h, 15, 0).unwrap().timestamp();
         // 2026-11-23 is a Monday.
         for (i, ts) in [at(23, 22), at(23, 10), at(24, 22), at(16, 22)].iter().enumerate() {
@@ -550,9 +567,9 @@ mod tests {
     fn tokenizer_mismatch_errors() {
         let (d, c) = db();
         drop(c);
-        let e = open_rw(&d.path().join("i.db"), "porter unicode61", false).unwrap_err().to_string();
+        let e = open_rw(&d.path().join("i.db"), "unicode61", false).unwrap_err().to_string();
         assert!(e.contains("--rebuild"), "{e}");
-        assert!(open_rw(&d.path().join("i.db"), "porter unicode61", true).is_ok());
+        assert!(open_rw(&d.path().join("i.db"), "unicode61", true).is_ok());
     }
 
     #[test]

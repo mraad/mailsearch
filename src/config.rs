@@ -128,7 +128,8 @@ impl Default for IndexCfg {
             threads: 0,
             batch_size: 500,
             max_body_bytes: 1 << 20,
-            tokenizer: "unicode61 remove_diacritics 2".into(),
+            // porter: English stemming, so "invoices" finds "invoice".
+            tokenizer: "porter unicode61 remove_diacritics 2".into(),
         }
     }
 }
@@ -263,7 +264,7 @@ mod tests {
     fn empty_is_default() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.search.limit, 50);
-        assert_eq!(c.index.tokenizer, "unicode61 remove_diacritics 2");
+        assert_eq!(c.index.tokenizer, "porter unicode61 remove_diacritics 2");
     }
 
     #[test]

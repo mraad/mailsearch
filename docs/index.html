@@ -216,7 +216,7 @@ Last updated: 2026-11-29</p>
   <tr><td><code>index.threads</code></td><td>integer</td><td><code>0</code></td><td>Parser threads. 0 means all cores.</td></tr>
   <tr><td><code>index.batch_size</code></td><td>integer</td><td><code>500</code></td><td>Messages per write transaction.</td></tr>
   <tr><td><code>index.max_body_bytes</code></td><td>integer, bytes</td><td><code>1048576</code></td><td>Body text kept per message.</td></tr>
-  <tr><td><code>index.tokenizer</code></td><td>string</td><td><code>"unicode61 remove_diacritics 2"</code></td><td>FTS5 tokenizer. A change needs <code>mailsearch index --rebuild</code>.</td></tr>
+  <tr><td><code>index.tokenizer</code></td><td>string</td><td><code>"porter unicode61 remove_diacritics 2"</code></td><td>FTS5 tokenizer. <code>porter</code> adds English word stems. A change needs <code>mailsearch index --rebuild</code>.</td></tr>
   <tr><td><code>watch.debounce_ms</code></td><td>integer, ms</td><td><code>2000</code></td><td>Wait time after the last file change before a sync.</td></tr>
   <tr><td><code>watch.reconcile_on_start</code></td><td>boolean</td><td><code>true</code></td><td>Run a full sync before watching. This catches changes made while <code>watch</code> was stopped.</td></tr>
   <tr><td><code>search.limit</code></td><td>integer</td><td><code>50</code></td><td>Maximum results.</td></tr>
@@ -318,6 +318,7 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
   <tr><td><code>from:bob</code></td><td>Column filter. Columns: <code>from</code>, <code>to</code>, <code>cc</code>, <code>subject</code>, <code>body</code></td></tr>
   <tr><td><code>a OR b</code>, <code>a NOT b</code>, <code>(a OR b) AND c</code></td><td>Operators. They must be in capital letters.</td></tr>
   <tr><td><code>alice@x.com</code>, <code>foo-bar</code></td><td>Words with punctuation become phrases automatically, so they work as typed</td></tr>
+  <tr><td><code>invoices</code></td><td>Also finds <code>invoice</code> and <code>invoiced</code> (English word stems)</td></tr>
   <tr><td><code>cafe</code></td><td>Also finds <code>café</code> (accents are removed in the index)</td></tr>
   <tr><td><code>--regex RE</code></td><td>Rust regex over the field set by <code>--field</code>. Not case-sensitive by default. Add <code>(?-i)</code> to make it case-sensitive.</td></tr>
 </table>
@@ -361,6 +362,7 @@ mailsearch show '&lt;message-id@host&gt;'     # by Message-ID, with or without &
 <ul>
   <li>Attachment contents (PDF, DOCX) are not indexed.</li>
   <li>Snippets and highlights do not remove accents: <code>cafe</code> finds <code>café</code>, but does not highlight it.</li>
+  <li>Word stems are not dictionary forms: <code>paying</code> does not find <code>payment</code>. Stemming is for English only.</li>
   <li>Each <code>watch</code> sync walks the full store (about 1.1 s with a warm cache). This is a known shortcut. Change it to per-file updates only if it becomes slow.</li>
   <li>Account names are not shown. Mailbox names do not include the account.</li>
   <li><code>watch</code> under launchd is not yet tested over a full day with live mail.</li>
@@ -456,7 +458,7 @@ CREATE TABLE files(id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL,
 CREATE VIRTUAL TABLE msgs USING fts5(
     "from", "to", cc, subject, body,
     date UNINDEXED, msgid UNINDEXED, mailbox UNINDEXED, path UNINDEXED,
-    tokenize='unicode61 remove_diacritics 2');           -- msgs.rowid = files.id</code></pre>
+    tokenize='porter unicode61 remove_diacritics 2');    -- msgs.rowid = files.id</code></pre>
 <p>The database uses WAL mode (write-ahead log). Readers do not block the writer.</p>
 
 <h3 id="ref-files">Project files</h3>
@@ -477,7 +479,7 @@ CREATE VIRTUAL TABLE msgs USING fts5(
 </table>
 
 <h3 id="ref-dev">Development</h3>
-<pre><code>cargo test                    # 49 unit tests
+<pre><code>cargo test                    # 50 unit tests
 cargo clippy --all-targets    # no warnings expected
 cargo build --release</code></pre>
 
