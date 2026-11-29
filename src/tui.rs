@@ -27,7 +27,6 @@ struct App<'a> {
     list: ListState,
     status: String,
     dirty: Option<Instant>,
-    took: Duration,
     hl: Option<Regex>,
     preview: Option<(i64, Option<db::Message>, Text<'static>)>,
     scroll: u16,
@@ -54,21 +53,10 @@ fn parse_key(s: &str) -> Result<KeyCode> {
 
 /// Highlight regex for the preview: the regex itself, or the plain terms of an FTS query.
 fn highlighter(query: &str, mode: Mode) -> Option<Regex> {
-    if mode == Mode::Regex {
-        return db::build_regex(query).ok();
+    match mode {
+        Mode::Regex => db::build_regex(query).ok(),
+        Mode::Fts => db::terms_regex(query),
     }
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .filter(|t| !matches!(*t, "AND" | "OR" | "NOT"))
-        .map(|t| t.rsplit(':').next().unwrap_or(t))
-        .map(|t| t.trim_matches(|c: char| matches!(c, '"' | '*' | '(' | ')')))
-        .filter(|t| !t.is_empty())
-        .map(regex::escape)
-        .collect();
-    if terms.is_empty() {
-        return None;
-    }
-    db::build_regex(&format!(r"\b(?:{})", terms.join("|"))).ok()
 }
 
 fn spans(s: &str, hl: Option<&Regex>, base: Style) -> Line<'static> {
@@ -98,14 +86,7 @@ impl<'a> App<'a> {
             self.hl = None;
             return;
         }
-        let mut query = db::Query {
-            fts: None,
-            regex: None,
-            field: self.cfg.search.default_field,
-            since: None,
-            limit: self.cfg.search.limit,
-            sort: self.cfg.search.sort,
-        };
+        let mut query = db::Query::new(&self.cfg.search);
         match self.mode {
             // Prefix-match the word being typed so results appear before it is complete.
             Mode::Fts if q.ends_with(|c: char| c.is_alphanumeric()) => query.fts = Some(format!("{q}*")),
@@ -115,9 +96,8 @@ impl<'a> App<'a> {
         let t = Instant::now();
         match db::search(&self.conn, &query) {
             Ok(h) => {
-                self.took = t.elapsed();
                 self.hits = h;
-                self.status = format!("{} hits, {} ms", self.hits.len(), self.took.as_millis());
+                self.status = format!("{} hits, {} ms", self.hits.len(), t.elapsed().as_millis());
                 self.list.select(if self.hits.is_empty() { None } else { Some(0) });
                 self.hl = highlighter(q, self.mode);
                 self.preview = None;
@@ -138,7 +118,7 @@ impl<'a> App<'a> {
         if self.preview.as_ref().is_some_and(|p| p.0 == id) {
             return;
         }
-        let msg = db::get_message(&self.conn, &id.to_string()).ok().flatten();
+        let msg = db::get_message_by_id(&self.conn, id).ok().flatten();
         let hl = self.hl.as_ref();
         let text = match &msg {
             Some(m) => {
@@ -322,7 +302,6 @@ pub fn run(cfg: &Config) -> Result<()> {
         list: ListState::default(),
         status: format!("{total} messages indexed"),
         dirty: None,
-        took: Duration::ZERO,
         hl: None,
         preview: None,
         scroll: 0,

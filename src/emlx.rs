@@ -43,13 +43,7 @@ fn addrs(a: Option<&Address>) -> String {
 }
 
 fn truncate(mut s: String, max: usize) -> String {
-    if s.len() > max {
-        let mut i = max;
-        while !s.is_char_boundary(i) {
-            i -= 1;
-        }
-        s.truncate(i);
-    }
+    s.truncate(s.floor_char_boundary(max));
     s
 }
 

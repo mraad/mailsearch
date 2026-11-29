@@ -1,6 +1,6 @@
 //! SQLite store: `files` (sync state) + `msgs` (FTS5, rowid = files.id).
 
-use crate::config::{Field, Sort};
+use crate::config::{Field, SearchCfg, Sort};
 use crate::emlx::Parsed;
 use anyhow::{Context, Result, bail};
 use regex::{Regex, RegexBuilder};
@@ -88,21 +88,21 @@ pub fn load_files(conn: &Connection) -> Result<HashMap<String, (i64, i64, i64)>>
 }
 
 pub fn delete_id(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM msgs WHERE rowid = ?", [id])?;
-    conn.execute("DELETE FROM files WHERE id = ?", [id])?;
+    conn.prepare_cached("DELETE FROM msgs WHERE rowid = ?")?.execute([id])?;
+    conn.prepare_cached("DELETE FROM files WHERE id = ?")?.execute([id])?;
     Ok(())
 }
 
 /// Insert or replace one file. `parsed = None` records the file (so it is not retried) without a message row.
 pub fn upsert(conn: &Connection, path: &str, mtime: i64, size: i64, mailbox: &str, parsed: Option<&Parsed>) -> Result<()> {
-    let id: i64 = conn.query_row(
-        "INSERT INTO files(path, mtime, size) VALUES(?1, ?2, ?3)
-         ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size
-         RETURNING id",
-        params![path, mtime, size],
-        |r| r.get(0),
-    )?;
-    conn.execute("DELETE FROM msgs WHERE rowid = ?", [id])?;
+    let id: i64 = conn
+        .prepare_cached(
+            "INSERT INTO files(path, mtime, size) VALUES(?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size
+             RETURNING id",
+        )?
+        .query_row(params![path, mtime, size], |r| r.get(0))?;
+    conn.prepare_cached("DELETE FROM msgs WHERE rowid = ?")?.execute([id])?;
     if let Some(p) = parsed {
         conn.prepare_cached(
             "INSERT INTO msgs(rowid, \"from\", \"to\", cc, subject, body, date, msgid, mailbox, path)
@@ -127,6 +127,31 @@ pub struct Query {
     pub sort: Sort,
 }
 
+impl Query {
+    /// Empty query with field/limit/sort defaults from config; callers set what they were given.
+    pub fn new(cfg: &SearchCfg) -> Self {
+        Self { fts: None, regex: None, field: cfg.default_field, since: None, limit: cfg.limit, sort: cfg.sort }
+    }
+}
+
+/// `YYYY-MM-DD` (local midnight) or `<N>d` (last N days) to a unix timestamp.
+pub fn parse_since(s: &str) -> Result<i64> {
+    if let Some(n) = s.strip_suffix('d') {
+        let days: i64 = n.parse().with_context(|| format!("bad since {s:?}"))?;
+        return Ok(chrono::Utc::now().timestamp() - days * 86_400);
+    }
+    let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("bad since {s:?} (use YYYY-MM-DD or 30d)"))?;
+    Ok(d.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).earliest().context("bad date")?.timestamp())
+}
+
+pub fn strip_hl(s: &str) -> String {
+    s.replace([HL_START, HL_END], "")
+}
+
+fn ser_plain<S: serde::Serializer>(s: &str, ser: S) -> Result<S::Ok, S::Error> {
+    ser.serialize_str(&strip_hl(s))
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Hit {
     pub id: i64,
@@ -136,6 +161,8 @@ pub struct Hit {
     pub to: String,
     pub subject: String,
     pub mailbox: String,
+    /// Holds HL_START/HL_END markers for renderers; JSON output is plain text.
+    #[serde(serialize_with = "ser_plain")]
     pub snippet: String,
     pub path: String,
 }
@@ -196,16 +223,60 @@ fn field_expr(f: Field) -> &'static str {
     }
 }
 
-/// ~`width` chars around the first regex match, with highlight markers.
-fn regex_snippet(re: &Regex, text: &str, width: usize) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some(m) = re.find(&flat) else {
-        return flat.chars().take(width).collect();
+/// Whitespace runs to one space (no trim, so window edges keep their spacing).
+fn collapse_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut space = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !space {
+                out.push(' ');
+            }
+            space = true;
+        } else {
+            out.push(c);
+            space = false;
+        }
+    }
+    out
+}
+
+/// Regex matching the plain terms of an FTS query (prefixes included), for highlighting.
+/// Approximate: no diacritic folding, so `cafe` does not highlight `café`.
+pub fn terms_regex(q: &str) -> Option<Regex> {
+    let terms: Vec<String> = q
+        .split_whitespace()
+        .filter(|t| !matches!(*t, "AND" | "OR" | "NOT"))
+        .map(|t| match t.split_once(':') {
+            Some((c, r)) if FTS_COLS.contains(&c) => r,
+            _ => t,
+        })
+        .map(|t| t.trim_matches(|c: char| matches!(c, '"' | '*' | '(' | ')')))
+        .filter(|t| !t.is_empty())
+        .map(regex::escape)
+        .collect();
+    if terms.is_empty() {
+        return None;
+    }
+    build_regex(&format!(r"\b(?:{})", terms.join("|"))).ok()
+}
+
+/// ~`width` chars around the first match, with highlight markers. Only the window is copied.
+fn regex_snippet(re: Option<&Regex>, text: &str, width: usize) -> String {
+    let Some(m) = re.and_then(|re| re.find(text)) else {
+        let end = text.char_indices().nth(width).map_or(text.len(), |(i, _)| i);
+        return collapse_ws(&text[..end]).trim().to_string();
     };
-    let pre: String = flat[..m.start()].chars().rev().take(width / 3).collect::<Vec<_>>().into_iter().rev().collect();
-    let post: String = flat[m.end()..].chars().take(width / 2).collect();
-    let lead = if pre.len() < m.start() { "…" } else { "" };
-    format!("{lead}{pre}{HL_START}{}{HL_END}{post}…", m.as_str())
+    let start = text[..m.start()].char_indices().rev().take(width / 3).last().map_or(m.start(), |(i, _)| i);
+    let end = text[m.end()..].char_indices().nth(width / 2).map_or(text.len(), |(i, _)| m.end() + i);
+    let lead = if start > 0 { "…" } else { "" };
+    let pre = collapse_ws(&text[start..m.start()]);
+    format!(
+        "{lead}{}{HL_START}{}{HL_END}{}…",
+        pre.trim_start(),
+        collapse_ws(m.as_str()),
+        collapse_ws(&text[m.end()..end])
+    )
 }
 
 pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
@@ -215,14 +286,9 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
         bail!("empty query");
     }
     let re = regex.map(build_regex).transpose()?;
-    let snip = if fts.is_some() {
-        format!("snippet(msgs, -1, '{HL_START}', '{HL_END}', '…', 16)")
-    } else {
-        field_expr(q.field).to_string()
-    };
-    let mut sql = format!(
-        "SELECT rowid, msgid, date, \"from\", \"to\", subject, mailbox, path, {snip} FROM msgs WHERE 1"
-    );
+    // Snippets are built afterwards in Rust for the kept hits only. FTS5 snippet() costs ~0.2 s
+    // per row for short prefixes (`a*` expands to thousands of terms): 50 hits took ~10 s.
+    let mut sql = "SELECT rowid, msgid, date, \"from\", \"to\", subject, mailbox, path FROM msgs WHERE 1".to_string();
     let mut args: Vec<rusqlite::types::Value> = vec![];
     if let Some(f) = &fts {
         sql += " AND msgs MATCH ?";
@@ -252,11 +318,6 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
         if !msgid.is_empty() && !seen.insert(msgid.clone()) {
             continue;
         }
-        let raw: String = r.get(8)?;
-        let snippet = match (&fts, &re) {
-            (None, Some(re)) => regex_snippet(re, &raw, 120),
-            _ => raw.split_whitespace().collect::<Vec<_>>().join(" "),
-        };
         hits.push(Hit {
             id: r.get(0)?,
             msgid,
@@ -266,8 +327,19 @@ pub fn search(conn: &Connection, q: &Query) -> Result<Vec<Hit>> {
             subject: r.get(5)?,
             mailbox: r.get(6)?,
             path: r.get(7)?,
-            snippet,
+            snippet: String::new(),
         });
+    }
+    drop(rows);
+    // User regex wins; otherwise highlight the FTS terms in subject + body.
+    let (hl, text) = match re {
+        Some(re) => (Some(re), field_expr(q.field)),
+        None => (q.fts.as_deref().and_then(terms_regex), "(subject || ' ' || body)"),
+    };
+    let mut st = conn.prepare(&format!("SELECT {text} FROM msgs WHERE rowid = ?"))?;
+    for h in &mut hits {
+        let raw: String = st.query_row([h.id], |r| r.get(0))?;
+        h.snippet = regex_snippet(hl.as_ref(), &raw, 120);
     }
     Ok(hits)
 }
@@ -281,29 +353,35 @@ fn friendly(e: rusqlite::Error, fts: &Option<String>) -> anyhow::Error {
     }
 }
 
+const MESSAGE_SQL: &str = "SELECT rowid, msgid, date, \"from\", \"to\", cc, subject, mailbox, path, body FROM msgs WHERE ";
+
+fn map_message(r: &rusqlite::Row) -> rusqlite::Result<Message> {
+    Ok(Message {
+        id: r.get(0)?,
+        msgid: r.get(1)?,
+        date: r.get(2)?,
+        from: r.get(3)?,
+        to: r.get(4)?,
+        cc: r.get(5)?,
+        subject: r.get(6)?,
+        mailbox: r.get(7)?,
+        path: r.get(8)?,
+        body: r.get(9)?,
+    })
+}
+
+pub fn get_message_by_id(conn: &Connection, id: i64) -> Result<Option<Message>> {
+    Ok(conn.query_row(&format!("{MESSAGE_SQL}rowid = ?"), [id], map_message).optional()?)
+}
+
 /// Look up by row id (numeric) or Message-ID (with or without <>).
 pub fn get_message(conn: &Connection, key: &str) -> Result<Option<Message>> {
-    let sql = "SELECT rowid, msgid, date, \"from\", \"to\", cc, subject, mailbox, path, body FROM msgs WHERE ";
-    let map = |r: &rusqlite::Row| {
-        Ok(Message {
-            id: r.get(0)?,
-            msgid: r.get(1)?,
-            date: r.get(2)?,
-            from: r.get(3)?,
-            to: r.get(4)?,
-            cc: r.get(5)?,
-            subject: r.get(6)?,
-            mailbox: r.get(7)?,
-            path: r.get(8)?,
-            body: r.get(9)?,
-        })
-    };
     if let Ok(id) = key.parse::<i64>() {
-        return Ok(conn.query_row(&format!("{sql}rowid = ?"), [id], map).optional()?);
+        return get_message_by_id(conn, id);
     }
     let key = key.trim().trim_start_matches('<').trim_end_matches('>');
     // msgid is UNINDEXED: full scan, ~tens of ms on 70k rows.
-    Ok(conn.query_row(&format!("{sql}msgid = ? LIMIT 1"), [key], map).optional()?)
+    Ok(conn.query_row(&format!("{MESSAGE_SQL}msgid = ? LIMIT 1"), [key], map_message).optional()?)
 }
 
 #[cfg(test)]
@@ -332,7 +410,7 @@ mod tests {
     }
 
     fn q(fts: Option<&str>, regex: Option<&str>) -> Query {
-        Query { fts: fts.map(Into::into), regex: regex.map(Into::into), field: Field::Any, since: None, limit: 50, sort: Sort::Rank }
+        Query { fts: fts.map(Into::into), regex: regex.map(Into::into), ..Query::new(&SearchCfg::default()) }
     }
 
     #[test]
@@ -423,6 +501,50 @@ mod tests {
         let (_d, c) = db();
         let e = search(&c, &q(Some("AND"), None)).unwrap_err().to_string();
         assert!(e.contains("bad search query"), "{e}");
+    }
+
+    #[test]
+    fn since() {
+        let now = chrono::Utc::now().timestamp();
+        assert!((parse_since("2d").unwrap() - (now - 172_800)).abs() < 5);
+        assert!(parse_since("2026-01-31").is_ok());
+        assert!(parse_since("yesterday").is_err());
+    }
+
+    #[test]
+    fn json_snippet_is_plain() {
+        let (_d, c) = db();
+        let h = &search(&c, &q(Some("invoice"), None)).unwrap()[0];
+        assert!(h.snippet.contains(HL_START));
+        let j = serde_json::to_string(h).unwrap();
+        assert!(!j.contains("\\u0001") && j.contains("Please pay invoice"), "{j}");
+    }
+
+    #[test]
+    fn regex_snippet_window() {
+        let re = build_regex("needle").unwrap();
+        let text = format!("{}  start\n\nof   needle here\t tail {}", "x ".repeat(500), "y ".repeat(500));
+        let s = regex_snippet(Some(&re), &text, 30);
+        assert!(s.starts_with('…') && s.contains(&format!("of needle{HL_END} here tail")) || s.contains(&format!("{HL_START}needle{HL_END} here")), "{s}");
+        assert!(s.chars().count() < 60, "{s}");
+        assert_eq!(regex_snippet(Some(&re), "needle", 30), format!("{HL_START}needle{HL_END}…"));
+        assert_eq!(regex_snippet(None, "  a   b  ", 30), "a b");
+    }
+
+    #[test]
+    fn terms() {
+        let re = terms_regex("from:bob \"pay invoice\" OR lunch* x:y").unwrap();
+        assert!(re.is_match("Lunch with Bob") && re.is_match("lunchtime"));
+        assert!(re.is_match("x:y"), "non-column prefix kept as a term");
+        assert!(!re.is_match("OR"));
+        assert!(terms_regex("AND").is_none());
+    }
+
+    #[test]
+    fn fts_snippet_highlights_prefix() {
+        let (_d, c) = db();
+        let h = &search(&c, &q(Some("invo*"), None)).unwrap()[0];
+        assert!(h.snippet.contains(&format!("{HL_START}Invo{HL_END}")), "{}", h.snippet);
     }
 
     #[test]

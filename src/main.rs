@@ -131,14 +131,11 @@ fn run() -> Result<ExitCode> {
             sync::watch(&mut conn, &cfg)?;
         }
         Some(Cmd::Search { query, regex, field, since, limit, sort }) => {
-            let q = db::Query {
-                fts: query,
-                regex,
-                field: field.unwrap_or(cfg.search.default_field),
-                since: since.as_deref().map(parse_since).transpose()?,
-                limit: limit.unwrap_or(cfg.search.limit),
-                sort: sort.unwrap_or(cfg.search.sort),
-            };
+            let mut q = db::Query { fts: query, regex, ..db::Query::new(&cfg.search) };
+            q.since = since.as_deref().map(db::parse_since).transpose()?;
+            q.field = field.unwrap_or(q.field);
+            q.limit = limit.unwrap_or(q.limit);
+            q.sort = sort.unwrap_or(q.sort);
             let conn = db::open_ro(&cfg.db_path())?;
             let hits = db::search(&conn, &q)?;
             save_last(&hits);
@@ -180,15 +177,6 @@ fn run() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn parse_since(s: &str) -> Result<i64> {
-    if let Some(n) = s.strip_suffix('d') {
-        let days: i64 = n.parse().with_context(|| format!("bad --since {s:?}"))?;
-        return Ok(chrono::Utc::now().timestamp() - days * 86_400);
-    }
-    let d = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").with_context(|| format!("bad --since {s:?} (use YYYY-MM-DD or 30d)"))?;
-    Ok(d.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(chrono::Local).earliest().context("bad date")?.timestamp())
-}
-
 fn last_path() -> PathBuf {
     config::expand("~/Library/Caches/mailsearch/last.json")
 }
@@ -209,7 +197,7 @@ fn lookup(conn: &rusqlite::Connection, key: &str) -> Result<db::Message> {
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         if n >= 1 && n <= ids.len() {
-            return db::get_message(conn, &ids[n - 1].to_string())?.context("message no longer indexed");
+            return db::get_message_by_id(conn, ids[n - 1])?.context("message no longer indexed");
         }
         bail!("no result #{n} in the last search (or pass a Message-ID)");
     }
@@ -230,14 +218,15 @@ fn open_target(m: &db::Message) -> String {
     if m.msgid.is_empty() {
         return m.path.clone();
     }
-    let enc: String = format!("<{}>", m.msgid)
-        .bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
-            _ => format!("%{b:02X}"),
-        })
-        .collect();
-    format!("message://{enc}")
+    use std::fmt::Write;
+    let mut url = String::from("message://");
+    for b in format!("<{}>", m.msgid).bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => url.push(b as char),
+            _ => write!(url, "%{b:02X}").unwrap(),
+        }
+    }
+    url
 }
 
 pub struct Out {
@@ -264,9 +253,7 @@ impl Out {
         let mut w = std::io::stdout().lock();
         for (i, h) in hits.iter().enumerate() {
             if self.json {
-                let mut h = h.clone();
-                h.snippet = strip_hl(&h.snippet);
-                writeln!(w, "{}", serde_json::to_string(&h)?)?;
+                writeln!(w, "{}", serde_json::to_string(h)?)?;
                 continue;
             }
             let (b, d, r) = if self.color { ("\x1b[1m", "\x1b[2m", "\x1b[0m") } else { ("", "", "") };
@@ -274,7 +261,7 @@ impl Out {
             let snip = if self.color {
                 h.snippet.replace(db::HL_START, "\x1b[1;33m").replace(db::HL_END, "\x1b[0m")
             } else {
-                strip_hl(&h.snippet)
+                db::strip_hl(&h.snippet)
             };
             writeln!(w, "     {d}[{}]{r} {snip}", h.mailbox)?;
         }
@@ -290,20 +277,8 @@ pub fn fmt_date(ts: i64, f: &str) -> String {
     }
 }
 
-pub fn strip_hl(s: &str) -> String {
-    s.replace([db::HL_START, db::HL_END], "")
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn since() {
-        let now = chrono::Utc::now().timestamp();
-        assert!((super::parse_since("2d").unwrap() - (now - 172_800)).abs() < 5);
-        assert!(super::parse_since("2026-01-31").is_ok());
-        assert!(super::parse_since("yesterday").is_err());
-    }
-
     #[test]
     fn open_url() {
         let mut m = crate::db::Message {

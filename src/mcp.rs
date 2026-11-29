@@ -51,9 +51,9 @@ fn err(e: anyhow::Error) -> String {
 impl MailSearch {
     pub fn new(cfg: Config) -> Self {
         let mut tool_router = Self::tool_router();
-        for name in ["search_mail", "get_message", "open_in_mail"] {
-            if !cfg.mcp.enabled_tools.iter().any(|t| t == name) {
-                tool_router.remove_route(name);
+        for tool in tool_router.list_all() {
+            if !cfg.mcp.enabled_tools.iter().any(|t| *t == tool.name) {
+                tool_router.remove_route(&tool.name);
             }
         }
         Self { cfg: Arc::new(cfg), tool_router }
@@ -63,24 +63,23 @@ impl MailSearch {
         db::open_ro(&self.cfg.db_path()).map_err(err)
     }
 
+    fn message(&self, id: &str) -> Result<db::Message, String> {
+        db::get_message(&self.conn()?, id).map_err(err)?.ok_or_else(|| "no such message".into())
+    }
+
     #[tool(description = "Search the user's Apple Mail (all accounts, From/To/Cc/Subject/body). Returns JSON lines: id, msgid, date (unix), from, to, subject, mailbox, snippet, path. Give query, regex, or both.")]
     async fn search_mail(&self, Parameters(a): Parameters<SearchArgs>) -> Result<String, String> {
-        let limit = a.limit.unwrap_or(self.cfg.search.limit).min(self.cfg.mcp.max_limit);
-        let q = db::Query {
-            fts: a.query,
-            regex: a.regex,
-            field: a.field.unwrap_or(self.cfg.search.default_field),
-            since: a.since.as_deref().map(crate::parse_since).transpose().map_err(err)?,
-            limit,
-            sort: a.sort.unwrap_or(self.cfg.search.sort),
-        };
+        let mut q = db::Query { fts: a.query, regex: a.regex, ..db::Query::new(&self.cfg.search) };
+        q.since = a.since.as_deref().map(db::parse_since).transpose().map_err(err)?;
+        q.field = a.field.unwrap_or(q.field);
+        q.limit = a.limit.unwrap_or(q.limit).min(self.cfg.mcp.max_limit);
+        q.sort = a.sort.unwrap_or(q.sort);
         let hits = db::search(&self.conn()?, &q).map_err(err)?;
         if hits.is_empty() {
             return Ok("no matches".into());
         }
         let mut out = String::new();
-        for mut h in hits {
-            h.snippet = crate::strip_hl(&h.snippet);
+        for h in hits {
             out += &serde_json::to_string(&h).map_err(|e| e.to_string())?;
             out.push('\n');
         }
@@ -89,13 +88,12 @@ impl MailSearch {
 
     #[tool(description = "Get one message's full headers and body text as JSON, by id or msgid from search_mail.")]
     async fn get_message(&self, Parameters(a): Parameters<MsgArgs>) -> Result<String, String> {
-        let m = db::get_message(&self.conn()?, &a.id).map_err(err)?.ok_or("no such message")?;
-        serde_json::to_string(&m).map_err(|e| e.to_string())
+        serde_json::to_string(&self.message(&a.id)?).map_err(|e| e.to_string())
     }
 
     #[tool(description = "Open a message in the Mail app on the user's screen, by id or msgid from search_mail.")]
     async fn open_in_mail(&self, Parameters(a): Parameters<MsgArgs>) -> Result<String, String> {
-        let m = db::get_message(&self.conn()?, &a.id).map_err(err)?.ok_or("no such message")?;
+        let m = self.message(&a.id)?;
         crate::open_in_mail(&m).map_err(err)?;
         Ok(format!("opened: {}", m.subject))
     }

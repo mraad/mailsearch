@@ -78,7 +78,8 @@ pub fn reconcile(conn: &mut Connection, cfg: &Config, progress: bool) -> Result<
 
     let max_body = cfg.index.max_body_bytes;
     let total = todo.len();
-    for (n, chunk) in todo.chunks(cfg.index.batch_size.max(1)).enumerate() {
+    let mut done = 0;
+    for chunk in todo.chunks(cfg.index.batch_size.max(1)) {
         let parsed: Vec<_> = chunk.par_iter().map(|(e, _)| emlx::parse_file(Path::new(&e.path), max_body)).collect();
         let tx = conn.transaction()?;
         for ((e, existed), p) in chunk.iter().zip(&parsed) {
@@ -90,8 +91,9 @@ pub fn reconcile(conn: &mut Connection, cfg: &Config, progress: bool) -> Result<
             if *existed { st.updated += 1 } else { st.added += 1 }
         }
         tx.commit()?;
+        done += chunk.len();
         if progress {
-            eprint!("\rindexed {}/{total}", (n * cfg.index.batch_size + chunk.len()).min(total));
+            eprint!("\rindexed {done}/{total}");
         }
     }
     if progress && total > 0 {
@@ -180,10 +182,7 @@ mod tests {
         std::fs::remove_file(inbox.join("2.emlx")).unwrap();
         let s = reconcile(&mut c, &cfg, false).unwrap();
         assert_eq!((s.updated, s.deleted, s.total), (1, 1, 1));
-        let q = db::Query {
-            fts: Some("alphaprime".into()), regex: None, field: crate::config::Field::Any,
-            since: None, limit: 10, sort: crate::config::Sort::Rank,
-        };
+        let q = db::Query { fts: Some("alphaprime".into()), ..db::Query::new(&cfg.search) };
         assert_eq!(db::search(&c, &q).unwrap().len(), 1);
     }
 }
