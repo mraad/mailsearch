@@ -13,6 +13,10 @@
 - [x] YAML config with defaults, `config init/show`, deny unknown keys
 - [x] launchd plist, README
 - [x] Empty text/plain stub falls back to HTML part (found by recall check vs rg)
+- [x] Word stems for FTS: default tokenizer is `porter unicode61 remove_diacritics 2` ("invoices" finds "invoice"); highlights use a rough stem
+- [x] `mcp --transport http`: local Streamable HTTP on 127.0.0.1 (default 8787); stdio stays default
+- [x] `--mailbox` filter in search, ask ("in mailbox X", also TUI ask mode) and MCP `search_mail`
+- [x] TUI title shows indexed count and last completed sync time
 
 ## Verified
 
@@ -25,22 +29,18 @@
 - [x] `open N`: URL unit-tested; `open` exits 0 (window content confirmed by user only)
 - [ ] Watch against the live Mail store via launchd for a day (new mail arrives)
 
-## Phase 2: semantic search (not started; storage stays SQLite)
+## Phase 2: semantic search (spikes and chunker done; embedding not built; storage stays SQLite)
 
+Decided: FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU. Model conversion stays an offline Python step (spikes/ane/coreml_spike.py).
+
+- [x] Model: `bge-small-en-v1.5` as a converted Core ML ML Program (fp16, fixed shapes). Throughput measured; the `fastembed`/ONNX path lost. See spikes/ane/RESULTS.md
+- [x] Neural Engine spike, option 1 (ort CoreML EP vs CPU): CoreML loses, 16.8 vs 22.7 docs/s; graph splits into 38 partitions, ANE idle
+- [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~70 s for 67k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128; every backend min cosine >= 0.9989 vs torch fp32
 - [ ] Spike: load `sqlite-vec` into bundled `rusqlite`; confirm KNN on 67k x 384 floats < 50 ms
-- [ ] Pick model (`bge-small-en-v1.5` via `fastembed`); measure embed throughput on this Mac
-- [x] Neural Engine spike, option 1 (ort CoreML EP vs CPU): CoreML loses, 16.8 vs 22.7 docs/s; graph splits into 38 partitions, ANE idle. See spikes/ane/RESULTS.md
-- [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~70 s for 67k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128
-- [ ] Rust: run the converted model via `objc2-core-ml` (CPU_AND_GPU for backfill); conversion stays offline (spikes/ane/coreml_spike.py)
+- [ ] Rust: run the converted model via `objc2-core-ml` (CPU_AND_GPU for backfill)
 - [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
 - [ ] Choose seq 128 vs 256 by retrieval quality on ~20 known queries
-  - Fixed input length (pad/truncate to 256 or 512 tokens): the ANE needs static shapes
-  - Confirm ANE is actually used: `sudo powermetrics --samplers ane_power` during the run (CoreML EP silently falls back to CPU for unsupported ops)
-  - Check vectors match CPU output (cosine > 0.99 on a sample) so the backend does not change results
-  - Keep CoreML only if it wins on speed or power; CPU stays the fallback
-- [ ] Fallback if bge-small maps poorly to the ANE: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare retrieval quality with bge-small on ~20 known queries
-- [ ] Not ANE work (decided): FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU
-- [x] Word stems for FTS: default tokenizer is `porter unicode61 remove_diacritics 2` ("invoices" finds "invoice"); highlights use a rough stem
+- [ ] Fallback if bge-small retrieval quality is poor: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare on the same ~20 queries
 - [x] Chunker (`src/chunk.rs`, test-only until embeddings land): subject + up to 140 words, cut at paragraph > sentence > word, 24-word overlap, max 16 chunks; `clean` drops quotes, reply headers, signatures, URLs, HTML entities, and words with no letter/digit or over 30 chars
 - [x] Measured on the real store (`cargo test --release chunk_stats -- --ignored --nocapture`): ~54,000 unique messages (~67,000 rows) -> ~232,000 chunks, mean 4.3, p50 2, p90 13; ~3,800 messages hit the cap; ~340 MiB of vectors; ~3.9 min at 995 chunks/s
 - [x] Token calibration with the bge-small tokenizer: 1.6 tokens/word; at 140 words p50 177 / p90 251 tokens, 9.2% of chunks over 256 (180 words: 25%). Junk words over 30 chars were 0.7% of words but 10% of tokens, hence the filter
