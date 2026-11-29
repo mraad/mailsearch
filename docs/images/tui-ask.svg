@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="564" viewBox="0 0 1200 564">
+<rect width="100%" height="100%" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+<g font-family="Menlo, SFMono-Regular, Consolas, monospace" font-size="14">
+<text x="12.0" y="25.5" fill="#1f2328" xml:space="preserve">┌</text>
+<text x="20.4" y="25.5" fill="#1f2328" font-weight="bold" xml:space="preserve"> Ask </text>
+<text x="62.4" y="25.5" fill="#1f2328" xml:space="preserve">─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐</text>
+<text x="12.0" y="43.5" fill="#1f2328" xml:space="preserve">│from acme in the last 2 months                                                                                                            │</text>
+<text x="12.0" y="61.5" fill="#1f2328" xml:space="preserve">└───────────────────────────────────────────────────────────────────────────────────────────── from:acme · since 2026-09-30 · 2 hits, 0 ms ┘</text>
+<text x="12.0" y="79.5" fill="#1f2328" xml:space="preserve">┌ Results ────────────────────────────────────────────────────┐┌ Preview ──────────────────────────────────────────────────────────────────┐</text>
+<text x="12.0" y="97.5" fill="#1f2328" xml:space="preserve">│</text>
+<rect x="20.4" y="84" width="159.6" height="18" fill="#0969da"/>
+<text x="20.4" y="97.5" fill="#ffffff" xml:space="preserve">▌2026-10-27 11:05  </text>
+<rect x="180.0" y="84" width="92.4" height="18" fill="#00cdcd"/>
+<text x="180.0" y="97.5" fill="#ffffff" xml:space="preserve">Acme Supply</text>
+<rect x="272.4" y="84" width="260.4" height="18" fill="#0969da"/>
+<text x="532.8" y="97.5" fill="#1f2328" xml:space="preserve">││From:    </text>
+<text x="625.2" y="97.5" fill="#cdcd00" font-weight="bold" xml:space="preserve">Acme</text>
+<text x="658.8" y="97.5" fill="#1f2328" xml:space="preserve"> Supply &lt;billing@</text>
+<text x="801.6" y="97.5" fill="#cdcd00" font-weight="bold" xml:space="preserve">acme</text>
+<text x="835.2" y="97.5" fill="#1f2328" xml:space="preserve">.example&gt;                                │</text>
+<text x="12.0" y="115.5" fill="#1f2328" xml:space="preserve">│</text>
+<rect x="20.4" y="102" width="8.4" height="18" fill="#0969da"/>
+<rect x="28.8" y="102" width="268.8" height="18" fill="#0969da"/>
+<text x="28.8" y="115.5" fill="#ffffff" font-weight="bold" xml:space="preserve">Invoice #100198 from Acme Supply</text>
+<rect x="297.6" y="102" width="235.2" height="18" fill="#0969da"/>
+<text x="532.8" y="115.5" fill="#1f2328" xml:space="preserve">││To:      Dana Lee &lt;dana@home.example&gt;                                      │</text>
+<text x="12.0" y="133.5" fill="#1f2328" xml:space="preserve">│</text>
+<rect x="20.4" y="120" width="184.8" height="18" fill="#0969da"/>
+<text x="20.4" y="133.5" fill="#ffffff" xml:space="preserve"> Invoice #100198 from </text>
+<rect x="205.2" y="120" width="33.6" height="18" fill="#cdcd00"/>
+<text x="205.2" y="133.5" fill="#ffffff" font-weight="bold" xml:space="preserve">Acme</text>
+<rect x="238.8" y="120" width="294.0" height="18" fill="#0969da"/>
+<text x="238.8" y="133.5" fill="#ffffff" xml:space="preserve"> Supply Hello Dana, Invoice #100198</text>
+<text x="532.8" y="133.5" fill="#1f2328" xml:space="preserve">││Date:    2026-10-27 11:05   [INBOX]                                        │</text>
+<text x="12.0" y="151.5" fill="#1f2328" xml:space="preserve">│ 2026-11-27 09:05  </text>
+<text x="180.0" y="151.5" fill="#00cdcd" xml:space="preserve">Acme Supply</text>
+<text x="272.4" y="151.5" fill="#1f2328" xml:space="preserve">                               ││</text>
+<text x="549.6" y="151.5" fill="#1f2328" font-weight="bold" xml:space="preserve">Invoice #100198 from </text>
+<text x="726.0" y="151.5" fill="#cdcd00" font-weight="bold" xml:space="preserve">Acme</text>
+<text x="759.6" y="151.5" fill="#1f2328" font-weight="bold" xml:space="preserve"> Supply</text>
+<text x="818.4" y="151.5" fill="#1f2328" xml:space="preserve">                                           │</text>
+<text x="12.0" y="169.5" fill="#1f2328" xml:space="preserve">│ </text>
+<text x="28.8" y="169.5" fill="#1f2328" font-weight="bold" xml:space="preserve">Invoice #100234 from Acme Supply</text>
+<text x="297.6" y="169.5" fill="#1f2328" xml:space="preserve">                            ││                                                                           │</text>
+<text x="12.0" y="187.5" fill="#1f2328" xml:space="preserve">│ Invoice #100234 from </text>
+<text x="205.2" y="187.5" fill="#cdcd00" font-weight="bold" xml:space="preserve">Acme</text>
+<text x="238.8" y="187.5" fill="#1f2328" xml:space="preserve"> Supply Hello Dana, Invoice #100234││Hello Dana,                                                                │</text>
+<text x="12.0" y="205.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="223.5" fill="#1f2328" xml:space="preserve">│                                                             ││Invoice #100198 for $96.00 is attached.                                    │</text>
+<text x="12.0" y="241.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="259.5" fill="#1f2328" xml:space="preserve">│                                                             ││</text>
+<text x="549.6" y="259.5" fill="#cdcd00" font-weight="bold" xml:space="preserve">Acme</text>
+<text x="583.2" y="259.5" fill="#1f2328" xml:space="preserve"> Supply billing                                                        │</text>
+<text x="12.0" y="277.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="295.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="313.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="331.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="349.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="367.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="385.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="403.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="421.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="439.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="457.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="475.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="493.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="511.5" fill="#1f2328" xml:space="preserve">│                                                             ││                                                                           │</text>
+<text x="12.0" y="529.5" fill="#1f2328" xml:space="preserve">└─────────────────────────────────────────────────────────────┘└───────────────────────────────────────────────────────────────────────────┘</text>
+<text x="12.0" y="547.5" fill="#1f2328" xml:space="preserve"> enter: open in Mail (ask: search first)  tab: search/regex/ask  ↑↓: select  PgUp/PgDn: scroll preview  Ctrl-U: clear  esc: quit</text>
+</g></svg>

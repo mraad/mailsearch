@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300" viewBox="0 0 800 300" font-family="-apple-system, Helvetica, Arial, sans-serif">
+  <title>Sync algorithm: scan files, compare with the files table, delete gone rows, parse and upsert new or changed files in batches.</title>
+  <defs><marker id="a" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#1f2328"/></marker></defs>
+  <rect width="800" height="300" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <g font-size="13" fill="#1f2328">
+    <rect x="20" y="40" width="160" height="80" rx="8" fill="#f6f8fa" stroke="#1f2328"/>
+    <text x="100" y="66" text-anchor="middle" font-weight="600">1. Scan</text>
+    <text x="100" y="86" text-anchor="middle">every *.emlx file</text>
+    <text x="100" y="104" text-anchor="middle">path, mtime, size</text>
+    <rect x="220" y="40" width="160" height="80" rx="8" fill="#f6f8fa" stroke="#1f2328"/>
+    <text x="300" y="66" text-anchor="middle" font-weight="600">2. Filter</text>
+    <text x="300" y="86" text-anchor="middle">include / exclude</text>
+    <text x="300" y="104" text-anchor="middle">mailbox globs</text>
+    <rect x="420" y="40" width="160" height="80" rx="8" fill="#f6f8fa" stroke="#1f2328"/>
+    <text x="500" y="66" text-anchor="middle" font-weight="600">3. Compare</text>
+    <text x="500" y="86" text-anchor="middle">with files table</text>
+    <text x="500" y="104" text-anchor="middle">(path → mtime, size)</text>
+    <rect x="620" y="20" width="160" height="56" rx="8" fill="#ffebe9" stroke="#cf222e"/>
+    <text x="700" y="44" text-anchor="middle" font-weight="600">Gone or excluded</text>
+    <text x="700" y="62" text-anchor="middle">delete rows</text>
+    <rect x="620" y="96" width="160" height="56" rx="8" fill="#dafbe1" stroke="#1a7f37"/>
+    <text x="700" y="120" text-anchor="middle" font-weight="600">New or changed</text>
+    <text x="700" y="138" text-anchor="middle">parse + upsert</text>
+    <rect x="620" y="172" width="160" height="40" rx="8" fill="#f6f8fa" stroke="#57606a"/>
+    <text x="700" y="197" text-anchor="middle">Same: skip</text>
+    <path d="M180 80 H218" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+    <path d="M380 80 H418" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+    <path d="M580 70 L618 50" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+    <path d="M580 90 L618 122" stroke="#1f2328" stroke-width="1.5" marker-end="url(#a)"/>
+    <path d="M560 120 L618 190" stroke="#57606a" stroke-width="1.2" marker-end="url(#a)"/>
+    <rect x="20" y="230" width="760" height="50" rx="8" fill="#ddf4ff" stroke="#0969da"/>
+    <text x="400" y="252" text-anchor="middle" font-weight="600">watch</text>
+    <text x="400" y="270" text-anchor="middle">runs steps 1-3 at start, then again after each burst of file changes under *.mbox (debounce 2 s)</text>
+  </g>
+</svg>

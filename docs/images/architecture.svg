@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="380" viewBox="0 0 800 380" font-family="-apple-system, Helvetica, Arial, sans-serif">
+  <title>mailsearch architecture: sync and parse write the SQLite index; CLI, TUI and MCP read it; open hands a message to Mail.app.</title>
+  <defs><marker id="a" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#1f2328"/></marker></defs>
+  <rect width="800" height="380" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <g font-size="13" fill="#1f2328">
+    <rect x="20" y="24" width="210" height="72" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="125" y="52" text-anchor="middle" font-weight="600" font-size="14">Mail store (read only)</text>
+    <text x="125" y="74" text-anchor="middle">~/Library/Mail/V10/**/*.emlx</text>
+
+    <rect x="20" y="150" width="210" height="96" rx="8" fill="#f6f8fa" stroke="#1f2328"/>
+    <text x="125" y="174" text-anchor="middle" font-weight="600" font-size="14">sync.rs</text>
+    <text x="125" y="196" text-anchor="middle">walk files, compare mtime + size</text>
+    <text x="125" y="214" text-anchor="middle">watch: FSEvents + debounce</text>
+    <text x="125" y="232" text-anchor="middle">batches of 500, one transaction</text>
+
+    <rect x="290" y="150" width="200" height="96" rx="8" fill="#f6f8fa" stroke="#1f2328"/>
+    <text x="390" y="174" text-anchor="middle" font-weight="600" font-size="14">emlx.rs</text>
+    <text x="390" y="196" text-anchor="middle">MIME parse (mail-parser)</text>
+    <text x="390" y="214" text-anchor="middle">plain text + HTML text</text>
+    <text x="390" y="232" text-anchor="middle">parallel (rayon)</text>
+
+    <rect x="550" y="150" width="230" height="96" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="665" y="174" text-anchor="middle" font-weight="600" font-size="14">SQLite index (db.rs)</text>
+    <text x="665" y="196" text-anchor="middle">files: path, mtime, size</text>
+    <text x="665" y="214" text-anchor="middle">msgs: FTS5 table</text>
+    <text x="665" y="232" text-anchor="middle">WAL mode</text>
+
+    <rect x="550" y="300" width="70" height="52" rx="8" fill="#f6f8fa" stroke="#1f2328"/><text x="585" y="331" text-anchor="middle" font-weight="600">CLI</text>
+    <rect x="630" y="300" width="70" height="52" rx="8" fill="#f6f8fa" stroke="#1f2328"/><text x="665" y="331" text-anchor="middle" font-weight="600">TUI</text>
+    <rect x="710" y="300" width="70" height="52" rx="8" fill="#f6f8fa" stroke="#1f2328"/><text x="745" y="331" text-anchor="middle" font-weight="600">MCP</text>
+    <rect x="290" y="300" width="200" height="52" rx="8" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+    <text x="390" y="324" text-anchor="middle" font-weight="600">Mail.app</text>
+    <text x="390" y="342" text-anchor="middle" font-size="12">message://&lt;Message-ID&gt;</text>
+
+    <path d="M125 96 V148" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M230 198 H288" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M490 198 H548" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M585 298 V248" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M665 298 V248" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M745 298 V248" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <path d="M548 326 H492" stroke="#1f2328" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+    <text x="134" y="126" font-size="12" fill="#57606a">changed files</text>
+    <text x="236" y="190" font-size="12" fill="#57606a">paths</text>
+    <text x="498" y="190" font-size="12" fill="#57606a">upsert</text>
+    <text x="596" y="276" font-size="12" fill="#57606a">read only</text>
+    <text x="500" y="318" font-size="12" fill="#57606a">open</text>
+  </g>
+</svg>

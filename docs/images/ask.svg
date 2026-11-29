@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="270" viewBox="0 0 800 270" font-family="-apple-system, Helvetica, Arial, sans-serif">
+  <title>How ask reads a request: words become a sender filter, a keyword, a weekday and an hour range; filler words are dropped.</title>
+  <defs><marker id="a" markerWidth="9" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 9 3.5, 0 7" fill="#1f2328"/></marker></defs>
+  <rect width="800" height="270" rx="8" fill="#ffffff" stroke="#d0d7de"/>
+  <g font-size="14" fill="#1f2328">
+    <text x="20" y="34" font-weight="600">Request</text>
+    <g font-family="Menlo, SFMono-Regular, monospace" font-size="15">
+      <rect x="20" y="48" width="70" height="30" rx="5" fill="#f6f8fa" stroke="#d0d7de"/><text x="55" y="68" text-anchor="middle" fill="#6e7781">emails</text>
+      <rect x="98" y="48" width="122" height="30" rx="5" fill="#ddf4ff" stroke="#0969da"/><text x="159" y="68" text-anchor="middle">from Acme</text>
+      <rect x="228" y="48" width="62" height="30" rx="5" fill="#f6f8fa" stroke="#d0d7de"/><text x="259" y="68" text-anchor="middle" fill="#6e7781">about</text>
+      <rect x="298" y="48" width="86" height="30" rx="5" fill="#dafbe1" stroke="#1a7f37"/><text x="341" y="68" text-anchor="middle">invoice</text>
+      <rect x="392" y="48" width="152" height="30" rx="5" fill="#fff8c5" stroke="#9a6700"/><text x="468" y="68" text-anchor="middle">every Monday</text>
+      <rect x="552" y="48" width="104" height="30" rx="5" fill="#fbefff" stroke="#8250df"/><text x="604" y="68" text-anchor="middle">at 10 pm</text>
+    </g>
+    <path d="M159 80 V140" stroke="#1f2328" stroke-width="1.4" marker-end="url(#a)"/>
+    <path d="M341 80 V140" stroke="#1f2328" stroke-width="1.4" marker-end="url(#a)"/>
+    <path d="M468 80 V140" stroke="#1f2328" stroke-width="1.4" marker-end="url(#a)"/>
+    <path d="M604 80 V140" stroke="#1f2328" stroke-width="1.4" marker-end="url(#a)"/>
+    <text x="20" y="112" font-size="12" fill="#6e7781">filler words are dropped</text>
+    <text x="20" y="162" font-weight="600">Query</text>
+    <g font-family="Menlo, SFMono-Regular, monospace" font-size="14">
+      <text x="159" y="162" text-anchor="middle">from:Acme</text>
+      <text x="341" y="162" text-anchor="middle">invoice</text>
+      <text x="468" y="162" text-anchor="middle">weekday = 1</text>
+      <text x="604" y="162" text-anchor="middle">hours 22:00–22:59</text>
+    </g>
+    <g font-size="12" fill="#57606a">
+      <text x="159" y="182" text-anchor="middle">FTS5 column filter</text>
+      <text x="341" y="182" text-anchor="middle">FTS5 word</text>
+      <text x="468" y="182" text-anchor="middle">SQLite strftime('%w')</text>
+      <text x="604" y="182" text-anchor="middle">strftime('%H'), local time</text>
+    </g>
+    <rect x="20" y="206" width="760" height="44" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="34" y="233" font-family="Menlo, SFMono-Regular, monospace" font-size="14">query: from:Acme invoice · Mondays 22:00–22:59</text>
+  </g>
+</svg>
