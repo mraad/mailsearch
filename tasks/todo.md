@@ -29,39 +29,42 @@
 - [x] `open N`: URL unit-tested; `open` exits 0 (window content confirmed by user only)
 - [ ] Watch against the live Mail store via launchd for a day (new mail arrives)
 
-## Phase 2: semantic search (spikes and chunker done; embedding not built; storage stays SQLite)
+## Phase 2: semantic search + on-device answers (plan approved 2026-11-29)
 
-Decided: FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU. Model conversion stays an offline Python step (spikes/ane/coreml_spike.py).
+Decided:
+- All embedding and search code is Rust. Swift is used only for Apple's Foundation Model (Swift-only API, no embedding API).
+- The Foundation Model runs only from the CLI and TUI. MCP gets semantic search, never the model.
+- On-device `SystemLanguageModel` only; never `PrivateCloudComputeLanguageModel` (a test enforces it).
+- Nothing downloads at run time. Model conversion is an offline Python step on a connected Mac; copy the models dir to an air-gapped Mac.
+- FTS5/regex search, parsing, and sqlite-vec KNN stay on CPU.
 
-- [x] Model: `bge-small-en-v1.5` as a converted Core ML ML Program (fp16, fixed shapes). Throughput measured; the `fastembed`/ONNX path lost. See spikes/ane/RESULTS.md
+Done:
+- [x] Model candidate: `bge-small-en-v1.5` as a converted Core ML ML Program (fp16, fixed shapes); the `fastembed`/ONNX path lost. See spikes/ane/RESULTS.md
 - [x] Neural Engine spike, option 1 (ort CoreML EP vs CPU): CoreML loses, 16.8 vs 22.7 docs/s; graph splits into 38 partitions, ANE idle
 - [x] Neural Engine spike, option 3 (coremltools ML Program, fp16): GPU wins, ~1,000 docs/s at 256x32 (~70 s for 67k), ~2,000 at 128x32; ANE ~300-870, beats CPU only at seq 128; every backend min cosine >= 0.9989 vs torch fp32
-- [ ] Spike: load `sqlite-vec` into bundled `rusqlite`; confirm KNN on 67k x 384 floats < 50 ms
-- [ ] Rust: run the converted model via `objc2-core-ml` (CPU_AND_GPU for backfill)
-- [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
-- [ ] Choose seq 128 vs 256 by retrieval quality on ~20 known queries
-- [ ] Fallback if bge-small retrieval quality is poor: Apple `NLContextualEmbedding` (macOS 14+, built in, no download) via `objc2` bindings, mean-pooled; compare on the same ~20 queries
 - [x] Chunker (`src/chunk.rs`, test-only until embeddings land): subject + up to 140 words, cut at paragraph > sentence > word, 24-word overlap, max 16 chunks; `clean` drops quotes, reply headers, signatures, URLs, HTML entities, and words with no letter/digit or over 30 chars
 - [x] Measured on the real store (`cargo test --release chunk_stats -- --ignored --nocapture`): ~54,000 unique messages (~67,000 rows) -> ~232,000 chunks, mean 4.3, p50 2, p90 13; ~3,800 messages hit the cap; ~340 MiB of vectors; ~3.9 min at 995 chunks/s
 - [x] Token calibration with the bge-small tokenizer: 1.6 tokens/word; at 140 words p50 177 / p90 251 tokens, 9.2% of chunks over 256 (180 words: 25%). Junk words over 30 chars were 0.7% of words but 10% of tokens, hence the filter
-- [ ] Embed once per Message-ID (Gmail labels duplicate many rows)
-- [ ] When the embedding step adds the bge tokenizer, cut chunks by tokens instead of words
-- [ ] Schema: `chunks(id, msg_rowid, ord)` + `vecs` vec0 table keyed by chunk id; delete a message's chunks and vectors in the same transaction as `msgs`
-- [ ] Ranking: message score = best chunk score (max), then hybrid with bm25 via reciprocal rank fusion; snippet = best chunk
-- [ ] Backfill command `mailsearch embed` (resumable, batched, progress)
-- [ ] Hook embedding into `index` / `watch` for new messages
-- [ ] `search --semantic`, then hybrid (reciprocal rank fusion of bm25 + vector rank)
-- [ ] Expose `semantic` in MCP `search_mail` and a TUI mode toggle
-- [ ] Add `semantic` config keys (model, enabled) when the feature lands; the v1 placeholder was removed
-- [ ] Tests: vector rows follow message deletes; hybrid ranking on fixtures
-- [ ] README: model download size, disk use, first-run time
+
+Steps (one PR each):
+1. [x] Rewrite this section to the approved plan
+2. [x] Spike: `sqlite-vec` 0.1.9 in bundled `rusqlite` (auto-extension in `db::open_rw`/`open_ro`). Brute-force KNN, k = 200, 384 floats, release build: 67k vectors 42 ms median (insert 1.1 s); 232k vectors (one per chunk) 148 ms median (insert 3.6 s). `cargo test --release knn_67k -- --ignored --nocapture`, `KNN_N=232000` for the chunk scale. If 148 ms is too slow in the TUI, try int8 or bit quantization with rerank in step 6
+3. [ ] Spike: `swift-rs` + FoundationModels hello (status + one answer); record latency and context size; works under `sandbox-exec` with network denied
+4. [ ] `Embedder` trait + `Bge` (`objc2-core-ml`, `tokenizers`) + `scripts/convert_bge.py`; parity vs Python reference (cosine >= 0.99)
+5. [ ] `NlContextual` embedder (`objc2-natural-language`, mean-pooled); never call `requestAssets` automatically
+6. [ ] Schema `chunks(id, key, ord)` + `vecs` vec0, key = Message-ID (embed once despite Gmail labels); `embed::sync` (resumable, orphan cleanup); `mailsearch embed [--rebuild]`; hook into `index`/`watch`; cut chunks by tokens
+7. [ ] Retrieval eval on ~20 known queries (gitignored local file): bge vs NL, seq 128 vs 256; pick the default; record numbers (no mail content) in RESULTS.md
+8. [ ] Semantic + hybrid (RRF, k = 60) in `db::search`; snippet = best chunk; CLI `search --mode`; MCP `mode`; TUI semantic mode
+9. [ ] `mailsearch answer` (hybrid top 5 -> on-device model, cites [n], always shows results); TUI Ctrl-A; PCC guard test
+10. [ ] Docs: README (semantic search, answer, model install, disk use, first-run time), privacy §1.1, `semantic.*` and `answer.*` config keys
+- [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
 
 ## Phase 3: plain-English requests
 
 - [x] `ask` with a rule-based Rust parser (sender, recipient, keywords, phrases, OR/NOT, relative and absolute dates); `Query.until`; date-only queries
 - [x] TUI: an "ask" mode next to search/regex
 - [ ] MCP: optional `ask_mail(prompt)` tool (agents can already call `search_mail`)
-- [ ] Only if the rules miss real requests: model fallback (local LLM via candle/mistral.rs, or Apple Foundation Models via a Swift helper); always show the parsed query
+- [ ] Only if the rules miss real requests: Foundation Model fallback for `ask` (guided generation, after step 3 of Phase 2); always show the parsed query
 
 ## Later (only if needed)
 

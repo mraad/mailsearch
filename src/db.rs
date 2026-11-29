@@ -15,7 +15,19 @@ use std::sync::Arc;
 pub const HL_START: char = '\u{1}';
 pub const HL_END: char = '\u{2}';
 
+/// Load sqlite-vec into every connection this process opens (vector tables for semantic search).
+fn register_vec() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        // SAFETY: sqlite3_vec_init has the extension-entry signature that sqlite3_auto_extension expects.
+        rusqlite::ffi::sqlite3_auto_extension(Some(std::mem::transmute::<*const (), unsafe extern "C" fn(
+            *mut rusqlite::ffi::sqlite3, *mut *mut std::os::raw::c_char, *const rusqlite::ffi::sqlite3_api_routines,
+        ) -> std::os::raw::c_int>(sqlite_vec::sqlite3_vec_init as *const ())));
+    });
+}
+
 pub fn open_rw(path: &Path, tokenizer: &str, rebuild: bool) -> Result<Connection> {
+    register_vec();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -53,6 +65,7 @@ pub fn open_rw(path: &Path, tokenizer: &str, rebuild: bool) -> Result<Connection
 }
 
 pub fn open_ro(path: &Path) -> Result<Connection> {
+    register_vec();
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .with_context(|| format!("no index at {} (run `mailsearch index` first)", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -692,5 +705,72 @@ mod tests {
         assert_eq!(normalize_fts("\"exact phrase\" OR foo-bar"), "\"exact phrase\" OR \"foo-bar\"");
         assert_eq!(normalize_fts("NOT (spam OR ham)"), "NOT (spam OR ham)");
         assert_eq!(normalize_fts("naïve"), "naïve");
+    }
+
+    fn f32_blob(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn vec_extension_knn() {
+        let d = tempfile::tempdir().unwrap();
+        let c = open_rw(&d.path().join("i.db"), &crate::config::IndexCfg::default().tokenizer, false).unwrap();
+        c.execute_batch("CREATE VIRTUAL TABLE v USING vec0(embedding float[3])").unwrap();
+        for (id, e) in [(1, [1.0, 0.0, 0.0]), (2, [0.0, 1.0, 0.0]), (3, [0.0, 0.9, 0.1])] {
+            c.execute("INSERT INTO v(rowid, embedding) VALUES(?, ?)", params![id, f32_blob(&e)]).unwrap();
+        }
+        let ids: Vec<i64> = c
+            .prepare("SELECT rowid FROM v WHERE embedding MATCH ? AND k = 2 ORDER BY distance").unwrap()
+            .query_map([f32_blob(&[0.0, 1.0, 0.05])], |r| r.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(ids, [2, 3]);
+        // Readers get the extension too.
+        let ro = open_ro(&d.path().join("i.db")).unwrap();
+        let n: i64 = ro.query_row("SELECT count(*) FROM v", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 3);
+    }
+
+    /// Phase 2 spike: brute-force KNN at the real store's scale. Target < 50 ms at 67k messages;
+    /// `KNN_N=232000` times one vector per chunk instead.
+    #[test]
+    #[ignore = "timing: cargo test --release knn_67k -- --ignored --nocapture"]
+    fn knn_67k_x_384() {
+        let n: usize = std::env::var("KNN_N").ok().and_then(|v| v.parse().ok()).unwrap_or(67_000);
+        const DIM: usize = 384;
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5
+        };
+        let d = tempfile::tempdir().unwrap();
+        let mut c = open_rw(&d.path().join("i.db"), &crate::config::IndexCfg::default().tokenizer, false).unwrap();
+        c.execute_batch(&format!("CREATE VIRTUAL TABLE v USING vec0(embedding float[{DIM}])")).unwrap();
+        let t = std::time::Instant::now();
+        let tx = c.transaction().unwrap();
+        {
+            let mut ins = tx.prepare("INSERT INTO v(rowid, embedding) VALUES(?, ?)").unwrap();
+            for id in 1..=n as i64 {
+                let e: Vec<f32> = (0..DIM).map(|_| next()).collect();
+                ins.execute(params![id, f32_blob(&e)]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        println!("insert {n} x {DIM}: {:.2} s", t.elapsed().as_secs_f64());
+        let mut st = c.prepare("SELECT rowid, distance FROM v WHERE embedding MATCH ? AND k = 200").unwrap();
+        let mut times = vec![];
+        for _ in 0..21 {
+            let q: Vec<f32> = (0..DIM).map(|_| next()).collect();
+            let t = std::time::Instant::now();
+            let n = st.query_map([f32_blob(&q)], |r| r.get::<_, i64>(0)).unwrap().count();
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+            assert_eq!(n, 200);
+        }
+        times.sort_by(f64::total_cmp);
+        println!("knn k=200: median {:.1} ms, min {:.1}, max {:.1}", times[10], times[0], times[20]);
+        if n <= 67_000 {
+            assert!(times[10] < 50.0, "median {:.1} ms", times[10]);
+        }
     }
 }
