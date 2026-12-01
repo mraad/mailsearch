@@ -57,7 +57,8 @@ Steps (one PR each):
 8. [x] Semantic + hybrid (RRF, k = 60) in `db::search` (shared filters via `push_filters`); snippet = best chunk; bge query prefix; CLI `search --mode`; MCP `search_mail` `mode`; TUI Semantic mode (Tab, only when `semantic.enabled`; worker keeps the model loaded). Tests: `embed::tests::vectors_follow_messages` (label copies embedded once, filters, hybrid order, deleted mail never matches, embedder change needs rebuild)
 9. [x] `mailsearch answer` (ask-parsed words + hybrid, top `answer.max_messages` -> on-device model with numbered best-chunk sources, cites [n], always prints the results, `--json`); TUI Ctrl-A (model on a background thread, answer in the preview pane); PCC guard test (step 3). `src/answer.rs`
 10. [x] Docs: README §1.1 privacy (on-device only, never PCC, no run-time downloads, re-verified with network denied incl. air-gap copy), §3 requirements, §6.6 search by meaning, §7.3 answer, TUI/MCP/config/performance/limits/model choice/reference; docs/index.html; config.example.yaml
-- [ ] Measure power GPU vs ANE with `sudo powermetrics --samplers ane_power,gpu_power` (choose unit for `watch`)
+- [x] Measure power GPU vs ANE: Neural Engine 9.5 vs GPU 24.8 mJ/chunk (`scripts/sudo_powermetrics.sh`, spikes/ane/RESULTS.md)
+- [ ] Run `watch` on the Neural Engine (2.6x less energy per chunk)
 
 ## Phase 3: plain-English requests
 

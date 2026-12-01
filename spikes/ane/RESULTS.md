@@ -81,3 +81,20 @@ where the message's own body ranks (best chunk per message). Only aggregates are
 - Apple's contextual embedding is a token model, not a sentence model; mean pooling ranks poorly.
 - Full store: 54,037 messages -> 232,284 chunks embedded in 581 s (~400 chunks/s, GPU).
 - Throughput re-measured: ~490 docs/s on the GPU from Python and Rust; the 995 above did not reproduce.
+
+## Power (2026-11-30, `scripts/sudo_powermetrics.sh 60`)
+
+bge-small seq 256, batch 32, 60 s per unit. Watts from `sudo powermetrics` (model load not sampled);
+chunks/s from a separate 20 s `bge_throughput` run per unit.
+
+| Unit | Total W | Above idle W | chunks/s | mJ/chunk (above idle) |
+| --- | --- | --- | --- | --- |
+| idle | 0.37 | 0 | - | - |
+| CPU + GPU | 12.05 | 11.68 | 471 | 24.8 |
+| CPU + Neural Engine | 2.62 | 2.25 | 237 | 9.5 |
+| CPU only | 5.86 | 5.49 | 202 | 27.2 |
+
+- The Neural Engine uses ~2.6x less energy per chunk than the GPU, at half the speed.
+- Full `embed` (232k chunks): GPU ~8 min / ~1.5 Wh, Neural Engine ~16 min / ~0.6 Wh. Keep the GPU.
+- `watch` (a few messages at a time): the Neural Engine is the better unit.
+- Neural Engine speed varied between runs (237-295 chunks/s), so mJ figures are +-20%.
