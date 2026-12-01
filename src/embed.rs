@@ -148,7 +148,7 @@ impl Bge {
         // SAFETY: plain Core ML calls with valid objects; errors come back as Result.
         let model = unsafe {
             let config = MLModelConfiguration::new();
-            config.setComputeUnits(MLComputeUnits::CPUAndGPU);
+            config.setComputeUnits(compute_units());
             MLModel::modelWithContentsOfURL_configuration_error(&url, &config)
         }
         .map_err(|e| anyhow::anyhow!("load {}: {}", compiled.display(), e.localizedDescription()))?;
@@ -288,6 +288,18 @@ impl Embedder for NlContextual {
 }
 
 /// `x.mlpackage` -> `x.mlmodelc` beside it, compiled once (and again if the package is newer).
+/// CPU+GPU measured fastest (spikes/ane/RESULTS.md). Tests pick another with BGE_UNITS for power runs.
+fn compute_units() -> MLComputeUnits {
+    #[cfg(test)]
+    match std::env::var("BGE_UNITS").as_deref() {
+        Ok("ne") => return MLComputeUnits::CPUAndNeuralEngine,
+        Ok("cpu") => return MLComputeUnits::CPUOnly,
+        Ok("all") => return MLComputeUnits::All,
+        _ => {}
+    }
+    MLComputeUnits::CPUAndGPU
+}
+
 fn compiled_model(pkg: &Path) -> Result<PathBuf> {
     let out = pkg.with_extension("mlmodelc");
     let mtime = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -435,7 +447,7 @@ mod tests {
 
     /// Throughput on real mail: first chunk of 1,024 messages from the index.
     #[test]
-    #[ignore = "reads the real index: cargo test --release bge_throughput -- --ignored --nocapture"]
+    #[ignore = "reads the real index: [BGE_UNITS=gpu|ne|cpu|all] [BGE_SECS=30] cargo test --release bge_throughput -- --ignored --nocapture"]
     fn bge_throughput() {
         let db = crate::config::Config::default().db_path();
         let conn = crate::db::open_ro(&db).unwrap();
@@ -447,10 +459,15 @@ mod tests {
             .collect();
         let bge = Bge::load(&crate::config::expand(&Config::default().semantic.model_dir), 32, 256).unwrap();
         bge.embed(&texts[..32]).unwrap(); // warm up
-        let t = std::time::Instant::now();
-        let v = bge.embed(&texts).unwrap();
+        // BGE_SECS repeats the pass for that long, so powermetrics gets enough samples.
+        let min_secs: f64 = std::env::var("BGE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+        println!("measuring"); // scripts/sudo_powermetrics.sh starts sampling here
+        let (t, mut n) = (std::time::Instant::now(), 0);
+        while n == 0 || t.elapsed().as_secs_f64() < min_secs {
+            n += bge.embed(&texts).unwrap().len();
+        }
         let secs = t.elapsed().as_secs_f64();
-        println!("{} chunks in {secs:.2} s: {:.0} chunks/s", v.len(), v.len() as f64 / secs);
+        println!("{n} chunks in {secs:.2} s: {:.0} chunks/s", n as f64 / secs);
         let t = std::time::Instant::now();
         let ids = bge.token_ids(&texts).unwrap();
         let tok = t.elapsed().as_secs_f64();
