@@ -52,16 +52,16 @@ for u in "${UNITS[@]}"; do
   sudo pkill -x powermetrics || true
   wait $pid || { cat "$LOG"; exit 1; }
   rate=$(sed -n 's/.*: \([0-9]*\) chunks\/s.*/\1/p' "$LOG")
-  # Average each power line over all samples (mW), skip the first sample (startup).
+  # Average each power line over its own count (GPU Power prints twice per sample), skip the first (startup).
   ROWS+=("$(awk -v u="$u" -v r="${rate:-0}" '
     /^CPU Power:/      {c++; if (c>1) cs+=$3}
     /^GPU Power:/      {g++; if (g>1) gs+=$3}
     /^ANE Power:/      {a++; if (a>1) as+=$3}
     /^Combined Power/  {t++; if (t>1) ts+=$(NF-1)}
+    function max(k) { return k>1 ? k-1 : 1 }
     END {
-      n = (t>1) ? t-1 : 1
-      W = ts/n/1000
-      printf "%-5s %9.2f %9.2f %9.2f %10s %11s", u, cs/n/1000, gs/n/1000, as/n/1000,
+      W = ts/max(t)/1000
+      printf "%-5s %9.2f %9.2f %9.2f %10s %11s", u, cs/max(c)/1000, gs/max(g)/1000, as/max(a)/1000,
         (r>0 ? r : "-"), (r>0 ? sprintf("%.1f", W/r*1000) : "-")
     }' "$out")")
 done
